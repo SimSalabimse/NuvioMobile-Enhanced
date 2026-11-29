@@ -73,6 +73,9 @@ internal object MediaAnalysisStore {
         return if (season != null && episode != null) "${show}__s${season}e$episode" else "${show}__movie"
     }
 
+    /** The show id analysis keys use. Episodes of one title share it; a movie has its own. */
+    fun showIdentity(parentMetaId: String): String = showKey(parentMetaId)
+
     fun keyFor(item: DownloadItem): String = keyFor(item.parentMetaId, item.seasonNumber, item.episodeNumber)
 
     fun load(key: String): MediaAnalysisResult? = withStoreLock { loadLocked(key) }

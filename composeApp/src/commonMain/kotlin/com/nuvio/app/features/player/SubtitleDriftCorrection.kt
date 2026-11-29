@@ -103,6 +103,15 @@ internal class SubtitleDriftCorrection(
         publishExport()
     }
 
+    /**
+     * Drops a fit that belonged to another subtitle.
+     * A player that has no fit yet is left alone, so opening on another track does not write one.
+     */
+    fun releaseUnownedFit() {
+        if (!fit.confident && fit.subSpeed == 1.0 && fit.subDelayMs == 0L) return
+        noteTrackOrStreamChanged()
+    }
+
     fun correct(
         source: SubtitleObservationSource,
         ticket: Long,

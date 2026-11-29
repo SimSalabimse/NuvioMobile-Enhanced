@@ -10,10 +10,16 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
 /**
- * A source is the provider, language, and release name.
+ * A source is the show, provider, language, and release name.
  * Anything that looks like an address is dropped so a remembered fit cannot store one.
+ * [show] is omitted only for the address check. A remembered fit always includes it.
  */
-internal fun subtitleSourceKey(provider: String?, language: String?, release: String?): String {
+internal fun subtitleSourceKey(
+    provider: String?,
+    language: String?,
+    release: String?,
+    show: String? = null,
+): String {
     fun token(raw: String?): String {
         val trimmed = raw?.trim()?.lowercase().orEmpty()
         if (
@@ -29,7 +35,17 @@ internal fun subtitleSourceKey(provider: String?, language: String?, release: St
         }
         return trimmed.filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }.ifEmpty { "-" }
     }
-    return "${token(provider)}|${token(language)}|${token(release)}"
+    val source = "${token(provider)}|${token(language)}|${token(release)}"
+    if (show == null) return source
+    return "${token(show)}|$source"
+}
+
+/** A remembered fit is `show|provider|language|release`. A 3-part key has no title and is not used. */
+internal fun String.isShowScopedSubtitleKey(): Boolean {
+    val parts = split('|')
+    if (parts.size != 4) return false
+    val title = parts[0]
+    return title.isNotBlank() && title != "-"
 }
 
 @Serializable
@@ -47,7 +63,7 @@ internal object SubtitleSourceMemory {
     private var loaded = false
 
     fun remember(sourceKey: String, subSpeed: Double, subDelayMs: Long) {
-        if (sourceKey.isBlank() || !subSpeed.isFinite() || subSpeed <= 0.5 || subSpeed >= 1.5) return
+        if (!sourceKey.isShowScopedSubtitleKey() || !subSpeed.isFinite() || subSpeed <= 0.5 || subSpeed >= 1.5) return
         synchronized(lock) {
             loadLocked()
             cache[sourceKey] = RememberedSubtitleFit(subSpeed, subDelayMs)
@@ -56,7 +72,7 @@ internal object SubtitleSourceMemory {
     }
 
     fun recall(sourceKey: String): RememberedSubtitleFit? {
-        if (sourceKey.isBlank()) return null
+        if (!sourceKey.isShowScopedSubtitleKey()) return null
         return synchronized(lock) {
             loadLocked()
             cache[sourceKey]
@@ -90,24 +106,93 @@ internal fun subtitleSyncIdentity(subtitle: AddonSubtitle): Triple<String?, Stri
 
 /**
  * The subtitle whose cues should be measured.
- * A downloaded file keeps its sidecar even when no add-on row is selected.
+ * An add-on row is measured only while that row is showing.
+ * A downloaded sidecar is measured only while the showing mpv track is that same file.
  */
 internal fun subtitleSyncCandidate(
     selected: AddonSubtitle?,
     useCustomSubtitles: Boolean,
     external: List<StreamSubtitle>,
     sourceUrl: String,
-    preferredLanguage: String?,
+    showing: SubtitleTrack?,
 ): AddonSubtitle? {
-    if (useCustomSubtitles && selected != null) return selected
+    if (useCustomSubtitles) {
+        if (showing != null) return null
+        return selected
+    }
     if (!sourceUrl.startsWith("file:")) return null
-    val preferred = normalizeLanguageCode(preferredLanguage)
-    val local = external.firstOrNull { track ->
-        track.url.isLocalSubtitleUri() &&
-            preferred != null &&
-            normalizeLanguageCode(track.language) == preferred
-    } ?: external.firstOrNull { it.url.isLocalSubtitleUri() }
-    return local?.toAddonSubtitle()
+    val track = showing ?: return null
+    return external
+        .filter { track.matchesLocalSidecar(it) }
+        .distinctBy { it.url }
+        .singleOrNull()
+        ?.toAddonSubtitle()
+}
+
+/**
+ * Key for [BindMediaAnalysisEffects]. Changes when the showing subtitle changes,
+ * including from Off to a track and from one sidecar to another.
+ */
+internal fun subtitleShowingIdentity(
+    useCustomSubtitles: Boolean,
+    selectedSubtitleIndex: Int,
+    selectedAddonSubtitleId: String?,
+    tracks: List<SubtitleTrack>,
+): String {
+    if (useCustomSubtitles) return "addon:${selectedAddonSubtitleId.orEmpty()}"
+    if (selectedSubtitleIndex < 0) return "off"
+    val track = tracks.firstOrNull { it.index == selectedSubtitleIndex }
+        ?: return "pending:$selectedSubtitleIndex"
+    return "mpv:${track.index}|${track.id}|${track.language.orEmpty()}|${track.label}"
+}
+
+internal fun SubtitleTrack.matchesLocalSidecar(sidecar: StreamSubtitle): Boolean {
+    if (!sidecar.url.isLocalSubtitleUri()) return false
+    if (!languagesCompatible(language, sidecar.language)) return false
+    val name = sidecar.name?.trim()?.takeIf { it.isNotBlank() && !isBareLanguageName(it, sidecar.language) }
+    if (name != null && labelMatchesIdentity(label, name)) return true
+    val fileName = localSubtitleFileName(sidecar.url) ?: return false
+    return labelMatchesIdentity(label, fileName)
+}
+
+private fun languagesCompatible(trackLanguage: String?, sidecarLanguage: String): Boolean {
+    val track = normalizeLanguageCode(trackLanguage)
+    val sidecar = normalizeLanguageCode(sidecarLanguage)
+    if (track == null || sidecar == null) return true
+    return track == sidecar
+}
+
+private fun isBareLanguageName(identity: String, language: String?): Boolean {
+    val named = normalizeLanguageCode(identity) ?: return false
+    val track = normalizeLanguageCode(language) ?: return false
+    return named == track
+}
+
+private fun localSubtitleFileName(url: String): String? {
+    if (!url.isLocalSubtitleUri()) return null
+    val path = url.substringBefore('?').substringBefore('#')
+    val name = path.substringAfterLast('/').substringAfterLast('\\').trim()
+    if (name.isEmpty() || !name.contains('.')) return null
+    return name
+}
+
+private val subtitleCodecSuffix = Regex("""\s*\([^)]*\)\s*$""")
+
+private fun labelMatchesIdentity(label: String, identity: String): Boolean {
+    val normalizedLabel = label.trim().lowercase()
+    val normalizedIdentity = identity.trim().lowercase()
+    if (normalizedLabel.isEmpty() || normalizedIdentity.isEmpty()) return false
+    if (
+        normalizedIdentity.contains("://") ||
+        normalizedIdentity.contains('/') ||
+        normalizedIdentity.contains('\\')
+    ) {
+        return false
+    }
+    val base = normalizedLabel.replace(subtitleCodecSuffix, "").trim()
+    if (base == normalizedIdentity || normalizedLabel == normalizedIdentity) return true
+    return Regex("""(?:^|[^a-z0-9.])${Regex.escape(normalizedIdentity)}(?:[^a-z0-9.]|$)""")
+        .containsMatchIn(normalizedLabel)
 }
 
 /**
@@ -123,13 +208,14 @@ internal fun correctSubtitleDrift(
     provider: String?,
     language: String?,
     release: String?,
+    show: String? = null,
     cancelled: () -> Boolean = { false },
 ): SubtitleDriftOutcome {
     if (cancelled() || !correction.isCurrent(ticket) || correction.nudgedSince(ticket)) {
         return SubtitleDriftOutcome.Cancelled
     }
-    val key = subtitleSourceKey(provider, language, release)
-    val remembered = SubtitleSourceMemory.recall(key)
+    val key = subtitleSourceKey(provider, language, release, show)
+    val remembered = if (key.isShowScopedSubtitleKey()) SubtitleSourceMemory.recall(key) else null
     val canMeasure = !analysis?.energy.isNullOrEmpty() && cues.isNotEmpty()
     if (!canMeasure) {
         // No speech to measure against. A remembered fit is the only correction, and it is one
@@ -147,10 +233,19 @@ internal fun correctSubtitleDrift(
         automatic = true,
         cancelled = cancelled,
     )
-    if (outcome == SubtitleDriftOutcome.Applied && correction.isCurrent(ticket)) {
+    if (outcome == SubtitleDriftOutcome.Applied && correction.isCurrent(ticket) && key.isShowScopedSubtitleKey()) {
         correction.rememberableFit()?.let { (speed, delay) ->
             SubtitleSourceMemory.remember(key, speed, delay)
         }
     }
     return outcome
 }
+
+/** A measured fit tells the viewer. A remembered fit, and a cleared track, do not. */
+internal fun subtitleSyncAnnouncesMeasurement(
+    outcome: SubtitleDriftOutcome,
+    analysis: MediaAnalysisResult?,
+    cues: List<SubtitleSyncCue>,
+): Boolean = outcome == SubtitleDriftOutcome.Applied &&
+    !analysis?.energy.isNullOrEmpty() &&
+    cues.isNotEmpty()
