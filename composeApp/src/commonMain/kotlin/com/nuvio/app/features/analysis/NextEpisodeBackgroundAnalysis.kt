@@ -592,7 +592,12 @@ internal object NextEpisodeAnalysisScheduler {
         if (target.cues.isNotEmpty() && !next.energy.isNullOrEmpty()) {
             val fit = fitSubtitleEnergy(next, target.cues)
             if (fit.confident) {
-                val sourceKey = subtitleSourceKey(target.provider, target.language, target.release)
+                val sourceKey = subtitleSourceKey(
+                    target.provider,
+                    target.language,
+                    target.release,
+                    MediaAnalysisStore.showIdentity(target.parentMetaId),
+                )
                 next = next.copy(
                     subtitleSyncSpeed = fit.subSpeed,
                     subtitleSyncDelayMs = fit.subDelayMs,

@@ -303,24 +303,41 @@ internal fun PlayerScreenRuntime.BindMediaAnalysisEffects() {
         controller.setLoudnessGainDb(gain)
     }
 
-    // Subtitle sync for the selected row, and for a downloaded sidecar when that is what is on screen.
+    // Subtitle sync only for the row on screen. A downloaded sidecar is not applied to Off or to another track.
+    val showingIdentity = subtitleShowingIdentity(
+        useCustomSubtitles = useCustomSubtitles,
+        selectedSubtitleIndex = selectedSubtitleIndex,
+        selectedAddonSubtitleId = selectedAddonSubtitleId,
+        tracks = subtitleTracks,
+    )
     LaunchedEffect(
+        showingIdentity,
+        selectedSubtitleIndex,
         selectedAddonSubtitleId,
         useCustomSubtitles,
         activeSourceUrl,
         syncOn,
         externalSubtitles,
-        playerSettingsUiState.preferredSubtitleLanguage,
+        parentMetaId,
     ) {
         if (!syncOn) return@LaunchedEffect
+        val showing = if (!useCustomSubtitles && selectedSubtitleIndex >= 0) {
+            subtitleTracks.firstOrNull { it.index == selectedSubtitleIndex }
+        } else {
+            null
+        }
         val subtitle = subtitleSyncCandidate(
             selected = selectedAddonSubtitle,
             useCustomSubtitles = useCustomSubtitles,
             external = externalSubtitles,
             sourceUrl = activeSourceUrl,
-            preferredLanguage = playerSettingsUiState.preferredSubtitleLanguage,
-        ) ?: return@LaunchedEffect
+            showing = showing,
+        )
+        // A track change must not leave the previous sidecar's speed and delay on the new track.
+        subtitleDrift.releaseUnownedFit()
+        if (subtitle == null) return@LaunchedEffect
         val analysis = currentLocalAnalysis()
+        val show = MediaAnalysisStore.showIdentity(parentMetaId)
         delay(1_500)
         val ticket = subtitleDrift.begin()
         val job = coroutineContext[Job]
@@ -340,12 +357,10 @@ internal fun PlayerScreenRuntime.BindMediaAnalysisEffects() {
             provider = provider,
             language = language,
             release = release,
+            show = show,
             cancelled = { job?.isActive == false || !subtitleDrift.isCurrent(ticket) },
         )
-        val measured = outcome == SubtitleDriftOutcome.Applied &&
-            !analysis?.energy.isNullOrEmpty() &&
-            cues.isNotEmpty()
-        if (!measured) return@LaunchedEffect
+        if (!subtitleSyncAnnouncesMeasurement(outcome, analysis, cues)) return@LaunchedEffect
         NuvioToastController.show("Subtitles synced to audio")
         InAppLogger.info("Analysis", "subtitle sync applied")
     }

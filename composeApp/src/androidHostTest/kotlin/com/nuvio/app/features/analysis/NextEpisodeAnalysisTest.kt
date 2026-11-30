@@ -10,8 +10,12 @@ import com.nuvio.app.features.player.SubtitleSyncCue
 import com.nuvio.app.features.player.SubtitleSyncTransport
 import com.nuvio.app.features.player.correctSubtitleDrift
 import com.nuvio.app.features.player.shownSubtitleMs
+import com.nuvio.app.features.player.AddonSubtitle
+import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.subtitleSourceKey
+import com.nuvio.app.features.player.subtitleSyncAnnouncesMeasurement
 import com.nuvio.app.features.player.subtitleSyncCandidate
+import com.nuvio.app.features.player.subtitleSyncIdentity
 import com.nuvio.app.features.streams.StreamSubtitle
 import java.io.File
 import kotlin.math.abs
@@ -29,6 +33,7 @@ import org.junit.Before
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -101,10 +106,11 @@ class NextEpisodeAnalysisTest {
         val speed = stored.subtitleSyncSpeed
         assertNotNull(speed)
         assertTrue(speed < 0.99, "speed $speed")
-        assertEquals("opensubtitles|no|release-a", stored.subtitleSyncSourceKey)
+        assertEquals("show1|opensubtitles|no|release-a", stored.subtitleSyncSourceKey)
         assertTrue(stored.subtitleSyncSourceKey!!.contains("://").not())
         assertEquals("done", NextEpisodeAnalysisScheduler.status.value.token)
-        val remembered = SubtitleSourceMemory.recall("opensubtitles|no|release-a")
+        assertNull(SubtitleSourceMemory.recall("opensubtitles|no|release-a"))
+        val remembered = SubtitleSourceMemory.recall("show1|opensubtitles|no|release-a")
         assertNotNull(remembered)
         assertTrue(remembered.subSpeed < 0.99)
     }
@@ -281,7 +287,7 @@ class NextEpisodeAnalysisTest {
 
     @Test
     fun aRememberedSourceFitAppliesWhenTheFileHasNoEnergy() {
-        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a")
+        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a", "show1")
         SubtitleSourceMemory.remember(key, 23.976 / 25.0, -300L)
         val correction = SubtitleDriftCorrection(RecordingTransport())
         val ticket = correction.begin()
@@ -293,6 +299,7 @@ class NextEpisodeAnalysisTest {
             provider = "OpenSubtitles",
             language = "no",
             release = "release-a",
+            show = "show1",
         )
         assertEquals(SubtitleDriftOutcome.Applied, outcome)
         val fit = correction.rememberableFit()
@@ -306,23 +313,233 @@ class NextEpisodeAnalysisTest {
         val key = subtitleSourceKey("bad://example", "no", "release-a")
         assertEquals("-|no|release-a", key)
         assertTrue(!key.contains("example"))
+        assertNull(SubtitleSourceMemory.recall(key))
+        val sidecar = StreamSubtitle(url = "file:///tmp/no.srt", language = "no", name = "OpenSubtitles")
+        val showingSidecar = SubtitleTrack(index = 1, id = "ext", label = "OpenSubtitles (SRT)", language = "no")
         val chosen = subtitleSyncCandidate(
             selected = null,
             useCustomSubtitles = false,
-            external = listOf(StreamSubtitle(url = "file:///tmp/no.srt", language = "no", name = "OpenSubtitles")),
+            external = listOf(sidecar),
             sourceUrl = "file:///tmp/episode.mkv",
-            preferredLanguage = "no",
+            showing = showingSidecar,
         )
         assertEquals("file:///tmp/no.srt", chosen?.url)
         assertNull(
             subtitleSyncCandidate(
                 selected = null,
                 useCustomSubtitles = false,
-                external = emptyList(),
-                sourceUrl = "http://video.local/file",
-                preferredLanguage = "no",
+                external = listOf(sidecar),
+                sourceUrl = "file:///tmp/episode.mkv",
+                showing = null,
             ),
         )
+        assertNull(
+            subtitleSyncCandidate(
+                selected = null,
+                useCustomSubtitles = false,
+                external = listOf(sidecar),
+                sourceUrl = "file:///tmp/episode.mkv",
+                showing = SubtitleTrack(index = 0, id = "0", label = "Norsk (TX3G)", language = "no"),
+            ),
+        )
+        assertNull(
+            subtitleSyncCandidate(
+                selected = null,
+                useCustomSubtitles = false,
+                external = emptyList(),
+                sourceUrl = "http://video.local/file",
+                showing = showingSidecar,
+            ),
+        )
+        assertEquals(
+            "file:///tmp/plain.srt",
+            subtitleSyncCandidate(
+                selected = null,
+                useCustomSubtitles = false,
+                external = listOf(StreamSubtitle(url = "file:///tmp/plain.srt", language = "en", name = "OpenSubtitles")),
+                sourceUrl = "file:///tmp/episode.mkv",
+                showing = SubtitleTrack(index = 1, id = "ext", label = "OpenSubtitles", language = "en"),
+            )?.url,
+        )
+        val english = StreamSubtitle(url = "file:///tmp/en.srt", language = "en", name = "OpenSubtitles")
+        val spanish = StreamSubtitle(url = "file:///tmp/es.srt", language = "es", name = "OpenSubtitles")
+        assertEquals(
+            english.url,
+            subtitleSyncCandidate(
+                selected = null,
+                useCustomSubtitles = false,
+                external = listOf(spanish, english),
+                sourceUrl = "file:///tmp/episode.mkv",
+                showing = SubtitleTrack(index = 1, id = "ext", label = "OpenSubtitles (SRT)", language = "eng"),
+            )?.url,
+        )
+        assertNull(
+            subtitleSyncCandidate(
+                selected = null,
+                useCustomSubtitles = false,
+                external = listOf(
+                    StreamSubtitle(url = "file:///tmp/0.srt", language = "en", name = "OpenSubtitles"),
+                    StreamSubtitle(url = "file:///tmp/1.srt", language = "en", name = "OpenSubtitles"),
+                ),
+                sourceUrl = "file:///tmp/episode.mkv",
+                showing = SubtitleTrack(index = 1, id = "ext", label = "OpenSubtitles (SRT)", language = "en"),
+            ),
+        )
+        val addon = AddonSubtitle(
+            id = "addon-1",
+            url = "https://subs.example/a.srt",
+            language = "en",
+            display = "OpenSubtitles",
+            addonName = "OpenSubtitles",
+        )
+        assertEquals(
+            addon.url,
+            subtitleSyncCandidate(
+                selected = addon,
+                useCustomSubtitles = true,
+                external = listOf(sidecar),
+                sourceUrl = "file:///tmp/episode.mkv",
+                showing = null,
+            )?.url,
+        )
+        assertNull(
+            subtitleSyncCandidate(
+                selected = addon,
+                useCustomSubtitles = true,
+                external = listOf(sidecar),
+                sourceUrl = "file:///tmp/episode.mkv",
+                showing = SubtitleTrack(index = 0, id = "0", label = "English (TX3G)", language = "en"),
+            ),
+        )
+    }
+
+    @Test
+    fun aSidecarFitAppliesOnlyWhileThatSidecarIsShowing() {
+        val show = MediaAnalysisStore.showIdentity("tt0000001")
+        val openSubtitles = StreamSubtitle(url = "file:///tmp/0.srt", language = "en", name = "OpenSubtitles")
+        val other = StreamSubtitle(url = "file:///tmp/1.srt", language = "en", name = "Podnapisi")
+        val external = listOf(openSubtitles, other)
+        val embedded = SubtitleTrack(index = 0, id = "0", label = "English (TX3G)", language = "en")
+        val sidecar = SubtitleTrack(index = 1, id = "1", label = "OpenSubtitles (SRT)", language = "en")
+        val otherTrack = SubtitleTrack(index = 2, id = "2", label = "Podnapisi (SRT)", language = "en")
+        val duration = 2_400_000L
+        val analysis = analysisFor(duration, speechAt(duration, 1.0, 2_000L))
+        val cues = cuesAt(duration, 1.0, 2_000L)
+        val transport = RecordingTransport()
+        val correction = SubtitleDriftCorrection(transport)
+
+        fun run(showing: SubtitleTrack?, measured: MediaAnalysisResult?, measuredCues: List<SubtitleSyncCue>): SubtitleDriftOutcome {
+            val candidate = subtitleSyncCandidate(
+                selected = null,
+                useCustomSubtitles = false,
+                external = external,
+                sourceUrl = "file:///tmp/episode.mp4",
+                showing = showing,
+            )
+            return correction.applyShowingCandidate(candidate, measured, measuredCues, show)
+        }
+
+        val onEmbedded = run(embedded, analysis, cues)
+        assertEquals(SubtitleDriftOutcome.Cancelled, onEmbedded)
+        assertTrue(transport.fits.isEmpty())
+        assertEquals(0, transport.resets)
+        assertFalse(subtitleSyncAnnouncesMeasurement(onEmbedded, analysis, cues))
+
+        val off = run(null, analysis, cues)
+        assertEquals(SubtitleDriftOutcome.Cancelled, off)
+        assertTrue(transport.fits.isEmpty())
+        assertFalse(subtitleSyncAnnouncesMeasurement(off, analysis, cues))
+
+        val onSidecar = run(sidecar, analysis, cues)
+        assertEquals(SubtitleDriftOutcome.Applied, onSidecar)
+        val fitted = transport.fits.single()
+        assertTrue(abs(fitted.first - 1.0) < 0.001, "speed ${fitted.first}")
+        assertTrue(abs(fitted.second + 2_000L) <= 200L, "delay ${fitted.second}")
+        assertTrue(subtitleSyncAnnouncesMeasurement(onSidecar, analysis, cues))
+
+        val backToEmbedded = run(embedded, analysis, cues)
+        assertEquals(SubtitleDriftOutcome.Cancelled, backToEmbedded)
+        assertEquals(1, transport.fits.size)
+        assertEquals(1, transport.resets)
+        assertFalse(subtitleSyncAnnouncesMeasurement(backToEmbedded, analysis, cues))
+
+        val midPlay = run(sidecar, analysis, cues)
+        assertEquals(SubtitleDriftOutcome.Applied, midPlay)
+        assertEquals(2, transport.fits.size)
+        assertTrue(abs(transport.fits.last().second + 2_000L) <= 200L)
+
+        val onOther = run(otherTrack, null, emptyList())
+        assertTrue(onOther != SubtitleDriftOutcome.Applied)
+        assertEquals(2, transport.fits.size)
+        assertEquals(2, transport.resets)
+
+        val scaledTransport = RecordingTransport()
+        val scaledCorrection = SubtitleDriftCorrection(scaledTransport)
+        val scaledAnalysis = analysisFor(duration, speechAt(duration, 25.0 / 23.976, 0L))
+        val scaledCues = cuesAt(duration, 25.0 / 23.976, 0L)
+        val scaled = scaledCorrection.applyShowingCandidate(
+            subtitleSyncCandidate(
+                selected = null,
+                useCustomSubtitles = false,
+                external = external,
+                sourceUrl = "file:///tmp/episode.mp4",
+                showing = sidecar,
+            ),
+            scaledAnalysis,
+            scaledCues,
+            show,
+        )
+        assertEquals(SubtitleDriftOutcome.Applied, scaled)
+        assertTrue(scaledTransport.fits.single().first < 0.99, "speed ${scaledTransport.fits.single().first}")
+        assertTrue(subtitleSyncAnnouncesMeasurement(scaled, scaledAnalysis, scaledCues))
+    }
+
+    @Test
+    fun aRememberedFitStaysInsideOneShow() {
+        MediaAnalysisFiles.write(
+            "subtitle-source-fits",
+            """{"opensubtitles|en|opensubtitles":{"subSpeed":1.0,"subDelayMs":-2000}}""",
+        )
+        val showA = MediaAnalysisStore.showIdentity("tt0000001")
+        val showB = MediaAnalysisStore.showIdentity("tt0000002")
+        val movie = MediaAnalysisStore.showIdentity("tt9999999")
+        val key = subtitleSourceKey("OpenSubtitles", "en", "OpenSubtitles", showA)
+        SubtitleSourceMemory.remember(key, 1.0, -2_000L)
+        assertNull(SubtitleSourceMemory.recall("opensubtitles|en|opensubtitles"))
+        assertNotEquals(showA, showB)
+        assertNotEquals(showA, movie)
+
+        fun drift(show: String?): Pair<SubtitleDriftOutcome, RecordingTransport> {
+            val transport = RecordingTransport()
+            val correction = SubtitleDriftCorrection(transport)
+            val ticket = correction.begin()
+            val outcome = correctSubtitleDrift(
+                analysis = null,
+                cues = emptyList(),
+                correction = correction,
+                ticket = ticket,
+                provider = "OpenSubtitles",
+                language = "en",
+                release = "OpenSubtitles",
+                show = show,
+            )
+            return outcome to transport
+        }
+
+        val (otherShow, otherTransport) = drift(showB)
+        assertTrue(otherShow != SubtitleDriftOutcome.Applied)
+        assertTrue(otherTransport.fits.isEmpty())
+        val (otherMovie, movieTransport) = drift(movie)
+        assertTrue(otherMovie != SubtitleDriftOutcome.Applied)
+        assertTrue(movieTransport.fits.isEmpty())
+        val (noTitle, bareTransport) = drift(null)
+        assertTrue(noTitle != SubtitleDriftOutcome.Applied)
+        assertTrue(bareTransport.fits.isEmpty())
+        val (sameShow, sameTransport) = drift(showA)
+        assertEquals(SubtitleDriftOutcome.Applied, sameShow)
+        assertEquals(1.0, sameTransport.fits.single().first, 0.0001)
+        assertEquals(-2_000L, sameTransport.fits.single().second)
+        assertFalse(subtitleSyncAnnouncesMeasurement(sameShow, null, emptyList()))
     }
 
     @Test
@@ -520,7 +737,7 @@ class NextEpisodeAnalysisTest {
 
     @Test
     fun aManualNudgeIsNotReplacedByARememberedFit() {
-        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a")
+        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a", "show1")
         SubtitleSourceMemory.remember(key, 23.976 / 25.0, -2_000L)
         val transport = RecordingTransport()
         val correction = SubtitleDriftCorrection(transport)
@@ -534,6 +751,7 @@ class NextEpisodeAnalysisTest {
             provider = "OpenSubtitles",
             language = "no",
             release = "release-a",
+            show = "show1",
         )
 
         assertEquals(SubtitleDriftOutcome.Cancelled, outcome)
@@ -543,7 +761,7 @@ class NextEpisodeAnalysisTest {
 
     @Test
     fun aRememberedFitIsNotAppliedWhenThisFileCanBeMeasured() {
-        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a")
+        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a", "show1")
         SubtitleSourceMemory.remember(key, 23.976 / 25.0, -2_000L)
         val transport = RecordingTransport()
         val correction = SubtitleDriftCorrection(transport)
@@ -556,6 +774,7 @@ class NextEpisodeAnalysisTest {
             provider = "OpenSubtitles",
             language = "no",
             release = "release-a",
+            show = "show1",
         )
 
         assertTrue(outcome != SubtitleDriftOutcome.Applied || transport.fits.all { abs(it.first - 1.0) < 0.02 })
@@ -564,9 +783,9 @@ class NextEpisodeAnalysisTest {
 
     @Test
     fun aRememberedFrameRateIsNotAppliedTwice() {
-        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a")
+        val key = subtitleSourceKey("OpenSubtitles", "no", "release-a", "show1")
         SubtitleSourceMemory.remember(key, 23.976 / 25.0, 0L)
-        val fit = playFit(2_400_000L, 25.0 / 23.976, extraFileLagMs = 0L, restoredDelayMs = 0L)
+        val fit = playFit(2_400_000L, 25.0 / 23.976, extraFileLagMs = 0L, restoredDelayMs = 0L, show = "show1")
         assertTrue(abs(fit.subSpeed - (23.976 / 25.0)) < 0.02, "speed ${fit.subSpeed}")
         val endFile = (2_400_000L * (25.0 / 23.976)).toLong()
         val shown = shownSubtitleMs(endFile, fit)
@@ -591,6 +810,28 @@ class NextEpisodeAnalysisTest {
         ).readText()
         val success = downloads.substringAfter("onSuccess = onSuccess@").substringBefore("onFailure")
         assertTrue(success.contains("NextEpisodeAnalysisScheduler.onDownloadCompleted"))
+    }
+
+    private fun SubtitleDriftCorrection.applyShowingCandidate(
+        candidate: AddonSubtitle?,
+        analysis: MediaAnalysisResult?,
+        cues: List<SubtitleSyncCue>,
+        show: String,
+    ): SubtitleDriftOutcome {
+        releaseUnownedFit()
+        if (candidate == null) return SubtitleDriftOutcome.Cancelled
+        val ticket = begin()
+        val (provider, language, release) = subtitleSyncIdentity(candidate)
+        return correctSubtitleDrift(
+            analysis = analysis,
+            cues = cues,
+            correction = this,
+            ticket = ticket,
+            provider = provider,
+            language = language,
+            release = release,
+            show = show,
+        )
     }
 
     private fun arm(conditions: NextEpisodeAnalysisConditions, cues: List<SubtitleSyncCue>) {
@@ -708,7 +949,13 @@ class NextEpisodeAnalysisTest {
         return values.copyOfRange(from, min(from + count, values.size))
     }
 
-    private fun playFit(duration: Long, scale: Double, extraFileLagMs: Long, restoredDelayMs: Long): MpvSubtitleProperties {
+    private fun playFit(
+        duration: Long,
+        scale: Double,
+        extraFileLagMs: Long,
+        restoredDelayMs: Long,
+        show: String? = null,
+    ): MpvSubtitleProperties {
         val analysis = analysisFor(duration, speechAt(duration, scale, extraFileLagMs))
         val cues = cuesAt(duration, scale, extraFileLagMs)
         val correction = SubtitleDriftCorrection(RecordingTransport())
@@ -722,6 +969,7 @@ class NextEpisodeAnalysisTest {
             provider = "OpenSubtitles",
             language = "no",
             release = "release-a",
+            show = show,
         )
         assertEquals(SubtitleDriftOutcome.Applied, outcome)
         val fit = correction.rememberableFit()
@@ -790,7 +1038,11 @@ private class RecordingTransport : SubtitleSyncTransport {
         userDelays += delayMs
     }
 
-    override fun resetFit() = Unit
+    var resets: Int = 0
+
+    override fun resetFit() {
+        resets += 1
+    }
 }
 
 private fun locateRepoFile(relative: String): File {
