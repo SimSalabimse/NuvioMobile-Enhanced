@@ -227,17 +227,38 @@ jobs:
           PY
           )"
           xcrun simctl boot "$udid" || true
-          xcodebuild \
-            -project iosApp/iosApp.xcodeproj \
-            -scheme BetaSmokeUITests \
-            -destination "id=${udid}" \
-            -derivedDataPath build/ios-ui-sim \
-            -only-testing:BetaSmokeUITests \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY= \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            test
+          # MPVKit binary xcframework zips sometimes time out on the release
+          # host. compile-ios on the same commit can still fetch them. Retry
+          # only that resolution failure. A later compile or test failure stops.
+          log="$(mktemp)"
+          for attempt in 1 2 3; do
+            set +e
+            xcodebuild \
+              -project iosApp/iosApp.xcodeproj \
+              -scheme BetaSmokeUITests \
+              -destination "id=${udid}" \
+              -derivedDataPath build/ios-ui-sim \
+              -only-testing:BetaSmokeUITests \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY= \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              test 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [[ "$status" -eq 0 ]]; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]] && grep -q "Could not resolve package dependencies" "$log"; then
+              echo "Swift package resolution failed (attempt ${attempt}). Retrying."
+              rm -rf build/ios-ui-sim
+              rm -rf "${HOME}/Library/Caches/org.swift.swiftpm/artifacts"
+              sleep $((attempt * 20))
+              continue
+            fi
+            exit "$status"
+          done
+          exit 1
 
   name-scan:
     name: name-scan
