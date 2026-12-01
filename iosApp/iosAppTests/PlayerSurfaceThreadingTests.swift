@@ -91,6 +91,28 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
         XCTAssertTrue(finished)
     }
 
+    /// A sealed `nextDrawable` has to sleep and return. MoltenVK retries nil
+    /// on `vo`; an instant return never gets back to mpv, and the teardown
+    /// completion does not fire. One sealed call is that yield. The finish
+    /// stands in for `teardownMpvCore`'s completion and has to run within a
+    /// second.
+    func testSealedNextDrawableYieldsSoTeardownCanFinish() {
+        let layer = MetalLayer()
+        let finished = expectation(description: "finish")
+        DispatchQueue.main.async {
+            layer.sealForVoThreadExit()
+            let thread = Thread {
+                let start = Date()
+                XCTAssertNil(layer.nextDrawable())
+                XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.015)
+                finished.fulfill()
+            }
+            thread.name = "vo"
+            thread.start()
+        }
+        wait(for: [finished], timeout: 1)
+    }
+
     func testViewMutationIsAllowedOnTheMainThread() {
         let done = expectation(description: "main")
         DispatchQueue.main.async {

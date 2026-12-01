@@ -1804,16 +1804,27 @@ final class MPVPlayerViewController: UIViewController {
 
     private func teardownMpvCore(completion: (() -> Void)? = nil) {
         let finish: () -> Void = {
-            if Thread.isMainThread {
+            let done = {
+                #if DEBUG
+                Self.markPlayerTeardownFinished()
+                #endif
                 completion?()
+            }
+            if Thread.isMainThread {
+                done()
             } else {
-                DispatchQueue.main.async { completion?() }
+                DispatchQueue.main.async { done() }
             }
         }
         guard let ctx = mpv else {
             finish()
             return
         }
+        // Before the seal. `vo` is still in its render loop here. `stop`
+        // and `vid=no` make it leave that loop instead of calling
+        // `nextDrawable` until the core is destroyed. This has to use the
+        // live context: `command` is dropped once the generation bumps.
+        stopVideoOutputBeforeTeardown(ctx)
         mpv = nil
         bumpMpvGeneration()
         mpv_set_wakeup_callback(ctx, nil, nil)
@@ -1826,9 +1837,8 @@ final class MPVPlayerViewController: UIViewController {
             queue.async {
                 eventQueue.sync {}
                 // Joins the vo thread. The layer is already off the UIView.
-                // That thread flushed its own Core Animation work before
-                // returning from the last present, and a late callback sees
-                // the seal and does not open another transaction.
+                // A late present still runs, inside a disabled transaction,
+                // so the drawable's presented handler can free the image.
                 mpv_terminate_destroy(ctx)
                 withExtendedLifetime(metalLayer) {}
                 eventQueue.async { self?.sawDeviceLossInLog = false }
@@ -1845,6 +1855,52 @@ final class MPVPlayerViewController: UIViewController {
             }
         }
     }
+
+    /// `vo` must leave the render loop before the layer is sealed. The
+    /// context is still alive. The block runs on the mpv queue, ahead of
+    /// `mpv_terminate_destroy`, and does not block the main thread: `stop`
+    /// can wait on `vo`, and `vo` can be inside a present that needs main.
+    private func stopVideoOutputBeforeTeardown(_ ctx: OpaquePointer) {
+        onMpvQueue {
+            let argv: [String?] = ["stop", nil]
+            var cargs = argv.map { $0.flatMap { UnsafePointer<CChar>(strdup($0)) } }
+            defer {
+                for ptr in cargs where ptr != nil {
+                    free(UnsafeMutablePointer(mutating: ptr!))
+                }
+            }
+            mpv_command(ctx, &cargs)
+            mpv_set_property_string(ctx, "vid", "no")
+        }
+    }
+
+    #if DEBUG
+    private static var playerTeardownFinishCount = 0
+    private static let playerTeardownMarkerTag = 0x4E_F1_7D
+
+    /// The ui-sim test reads this after the next-episode tap. The count
+    /// changes when `teardownMpvCore`'s finish runs, which is after `vo` joins.
+    private static func markPlayerTeardownFinished() {
+        playerTeardownFinishCount += 1
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? scenes.flatMap(\.windows).first
+        guard let window else { return }
+        let marker: UIView
+        if let existing = window.viewWithTag(playerTeardownMarkerTag) {
+            marker = existing
+        } else {
+            marker = UIView(frame: CGRect(x: 0, y: 0, width: 24, height: 24))
+            marker.tag = playerTeardownMarkerTag
+            marker.isAccessibilityElement = true
+            marker.accessibilityTraits = .staticText
+            marker.accessibilityLabel = "Player teardown finished"
+            marker.isUserInteractionEnabled = false
+            marker.backgroundColor = .clear
+            window.addSubview(marker)
+        }
+        marker.accessibilityIdentifier = "player-teardown-finished-\(playerTeardownFinishCount)"
+    }
+    #endif
 
     private func detachMetalLayerBeforeTeardown() {
         PlayerSurfaceThreading.assertMainThread()

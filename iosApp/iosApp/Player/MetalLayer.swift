@@ -288,6 +288,12 @@ class MetalLayer: CAMetalLayer {
         if refusesVoThreadLayerWork {
             if !Thread.isMainThread {
                 VoThreadTransactions.flushIfIdle()
+                // MoltenVK retries a nil drawable in a loop on this thread.
+                // Returning immediately pegs `vo` and never gets back to mpv,
+                // so `mpv_terminate_destroy` does not finish and the next
+                // episode stays black. The suspended path sleeps for the
+                // same reason.
+                Thread.sleep(forTimeInterval: Self.suspendedIdleSleep)
             }
             releasePendingDrawable()
             return nil
@@ -455,7 +461,7 @@ private enum VoThreadPresent {
         let original = method_getImplementation(method)
         let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector) -> Void).self)
         let block: @convention(block) (AnyObject) -> Void = { object in
-            present(object) { call(object, selector) }
+            present { call(object, selector) }
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
@@ -470,18 +476,17 @@ private enum VoThreadPresent {
             to: (@convention(c) (AnyObject, Selector, CFTimeInterval) -> Void).self
         )
         let block: @convention(block) (AnyObject, CFTimeInterval) -> Void = { object, time in
-            present(object) { call(object, selector, time) }
+            present { call(object, selector, time) }
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
 
-    private static func present(_ object: AnyObject, _ call: () -> Void) {
-        if let drawable = object as? CAMetalDrawable,
-           let layer = drawable.layer as? MetalLayer,
-           layer.refusesVoThreadLayerWork {
-            VoThreadTransactions.flushIfIdle()
-            return
-        }
+    private static func present(_ call: () -> Void) {
+        // Still present after the layer is sealed. Dropping the drawable
+        // leaves MoltenVK waiting on the presented handler, and the next
+        // acquire never returns, so teardown cannot join `vo`. The layer
+        // is already off the view; the transaction wrapper keeps that
+        // present from laying out a UIView.
         VoThreadTransactions.perform(call)
     }
 }
