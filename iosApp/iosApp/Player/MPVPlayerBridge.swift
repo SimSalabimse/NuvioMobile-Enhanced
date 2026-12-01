@@ -1825,6 +1825,9 @@ final class MPVPlayerViewController: UIViewController {
         // `nextDrawable` until the core is destroyed. This has to use the
         // live context: `command` is dropped once the generation bumps.
         stopVideoOutputBeforeTeardown(ctx)
+        #if DEBUG
+        Self.notePlayerTeardownStarted()
+        #endif
         mpv = nil
         bumpMpvGeneration()
         mpv_set_wakeup_callback(ctx, nil, nil)
@@ -1876,29 +1879,47 @@ final class MPVPlayerViewController: UIViewController {
 
     #if DEBUG
     private static var playerTeardownFinishCount = 0
-    private static let playerTeardownMarkerTag = 0x4E_F1_7D
+    private static var playerTeardownStartedAt: TimeInterval = 0
 
-    /// The ui-sim test reads this after the next-episode tap. The count
-    /// changes when `teardownMpvCore`'s finish runs, which is after `vo` joins.
+    /// Only the ui-sim launch reads this. An accessibility node was not
+    /// visible to that test within a second, and a one-second query on this
+    /// runner is shorter than one snapshot. The pasteboard is shared with
+    /// the test process. The two times are the start of teardown and the
+    /// moment `vo` has been joined.
+    private static func uiTestReadsTeardown() -> Bool {
+        ProcessInfo.processInfo.arguments.contains("-uiTestSkipOnboarding")
+    }
+
+    private static func notePlayerTeardownStarted() {
+        guard uiTestReadsTeardown() else { return }
+        playerTeardownStartedAt = Date().timeIntervalSince1970
+    }
+
     private static func markPlayerTeardownFinished() {
         playerTeardownFinishCount += 1
+        guard uiTestReadsTeardown() else { return }
+        let finishedAt = Date().timeIntervalSince1970
+        let token = String(
+            format: "player-teardown|%d|%.3f|%.3f",
+            playerTeardownFinishCount,
+            playerTeardownStartedAt,
+            finishedAt
+        )
+        UIPasteboard.general.string = token
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? scenes.flatMap(\.windows).first
         guard let window else { return }
-        let marker: UIView
-        if let existing = window.viewWithTag(playerTeardownMarkerTag) {
-            marker = existing
-        } else {
-            marker = UIView(frame: CGRect(x: 0, y: 0, width: 24, height: 24))
-            marker.tag = playerTeardownMarkerTag
-            marker.isAccessibilityElement = true
-            marker.accessibilityTraits = .staticText
-            marker.accessibilityLabel = "Player teardown finished"
-            marker.isUserInteractionEnabled = false
-            marker.backgroundColor = .clear
-            window.addSubview(marker)
-        }
-        marker.accessibilityIdentifier = "player-teardown-finished-\(playerTeardownFinishCount)"
+        let host = window.rootViewController?.view ?? window
+        let marker = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        marker.isAccessibilityElement = true
+        marker.accessibilityTraits = .staticText
+        marker.accessibilityIdentifier = token
+        marker.accessibilityLabel = token
+        marker.isUserInteractionEnabled = false
+        marker.backgroundColor = .clear
+        host.addSubview(marker)
+        host.bringSubviewToFront(marker)
+        UIAccessibility.post(notification: .layoutChanged, argument: marker)
     }
     #endif
 

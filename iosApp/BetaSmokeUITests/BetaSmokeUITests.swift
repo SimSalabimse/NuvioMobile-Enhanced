@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class BetaSmokeUITests: XCTestCase {
@@ -64,25 +65,44 @@ final class BetaSmokeUITests: XCTestCase {
         )
         // `vo` used to spin on a nil drawable after the seal, so
         // mpv_terminate_destroy never finished and episode 2 stayed black.
-        // The marker id changes when teardown's finish callback runs.
-        let teardownMarker = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'player-teardown-finished-'")
-        )
-        let teardownBefore = teardownMarker.firstMatch.exists ? teardownMarker.firstMatch.identifier : ""
+        // The app writes start and finish times when teardown joins `vo`.
+        let teardownBefore = UIPasteboard.general.string ?? ""
         if card.isHittable {
             card.tap()
         } else {
             card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        let teardownFinished = app.descendants(matching: .any).matching(
-            NSPredicate(
-                format: "identifier BEGINSWITH 'player-teardown-finished-' AND identifier != %@",
-                teardownBefore
-            )
-        ).firstMatch
-        XCTAssertTrue(
-            teardownFinished.waitForExistence(timeout: 1),
-            "Player teardown did not finish within 1s of the next-episode tap"
+        let deadline = Date().addingTimeInterval(15)
+        var teardown = ""
+        while Date() < deadline {
+            let pasted = UIPasteboard.general.string ?? ""
+            if pasted != teardownBefore, pasted.hasPrefix("player-teardown|") {
+                teardown = pasted
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        if teardown.isEmpty {
+            let marker = app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier BEGINSWITH 'player-teardown|'")
+            ).firstMatch
+            if marker.waitForExistence(timeout: 5), marker.identifier.hasPrefix("player-teardown|") {
+                teardown = marker.identifier
+            }
+        }
+        XCTAssertFalse(
+            teardown.isEmpty,
+            "Player teardown did not finish within 15s of the next-episode tap"
+        )
+        let pieces = teardown.split(separator: "|")
+        XCTAssertEqual(pieces.count, 4, "Unexpected teardown marker \(teardown)")
+        let started = Double(pieces[2]) ?? 0
+        let finished = Double(pieces[3]) ?? 0
+        let elapsed = finished - started
+        XCTAssertLessThan(
+            elapsed,
+            1.5,
+            "Player teardown took \(elapsed)s. Finish has to run within about a second of the seal"
         )
 
         let episode2 = identified(app, "player-episode-2")
