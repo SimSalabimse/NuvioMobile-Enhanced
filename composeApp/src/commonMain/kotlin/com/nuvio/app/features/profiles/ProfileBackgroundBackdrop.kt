@@ -1,5 +1,7 @@
 package com.nuvio.app.features.profiles
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,6 +18,7 @@ import coil3.compose.LocalPlatformContext
 import com.nuvio.app.core.ui.heroImageRequest
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.ProfileMeshBackground
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.membership.ProfileBackgroundRepository

@@ -20,11 +20,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.features.analysis.MediaAnalysisSettings
+import com.nuvio.app.features.downloads.DownloadConcurrencyLimit
+import com.nuvio.app.features.downloads.DownloadPreferredResolution
 import com.nuvio.app.features.downloads.DownloadQualityPreference
 import com.nuvio.app.features.downloads.SmartDownloadSettings
 import com.nuvio.app.features.downloads.SmartDownloads
 import com.nuvio.app.features.downloads.downloadQualityLabel
 import com.nuvio.app.features.downloads.DownloadsSettingsRepository
+import com.nuvio.app.isIos
+import nuvio.composeapp.generated.resources.downloads_legacy_mode_description
+import nuvio.composeapp.generated.resources.downloads_legacy_mode_title
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.analysis_intro_detection_description
 import nuvio.composeapp.generated.resources.analysis_intro_detection_title
@@ -46,6 +51,14 @@ import nuvio.composeapp.generated.resources.downloads_show_download_button_title
 import nuvio.composeapp.generated.resources.downloads_switch_while_watching_description
 import nuvio.composeapp.generated.resources.downloads_switch_while_watching_title
 import nuvio.composeapp.generated.resources.settings_downloads_location_title
+import nuvio.composeapp.generated.resources.downloads_max_concurrent_shows_title
+import nuvio.composeapp.generated.resources.downloads_max_concurrent_title
+import nuvio.composeapp.generated.resources.downloads_preferred_resolution_title
+import nuvio.composeapp.generated.resources.downloads_max_series_episode_concurrent_title
+import org.jetbrains.compose.resources.pluralStringResource
+import nuvio.composeapp.generated.resources.downloads_count
+import nuvio.composeapp.generated.resources.downloads_episodes_count
+import nuvio.composeapp.generated.resources.downloads_shows_count
 import org.jetbrains.compose.resources.stringResource
 
 internal fun LazyListScope.downloadsSettingsContent(
@@ -57,6 +70,10 @@ internal fun LazyListScope.downloadsSettingsContent(
         val showDownloadButton by DownloadsSettingsRepository.showDownloadButton.collectAsStateWithLifecycle()
         val deleteWhenFinished by DownloadsSettingsRepository.deleteWhenFinished.collectAsStateWithLifecycle()
         val switchToDownload by DownloadsSettingsRepository.switchToDownloadWhileWatching.collectAsStateWithLifecycle()
+        val preferredResolution by DownloadsSettingsRepository.preferredResolution.collectAsStateWithLifecycle()
+        val concurrencyLimits by DownloadsSettingsRepository.concurrencyLimits.collectAsStateWithLifecycle()
+        val legacyDownloads by DownloadsSettingsRepository.legacyDownloads.collectAsStateWithLifecycle()
+        var showResolutionDialog by remember { mutableStateOf(false) }
         var showPicker by remember { mutableStateOf(false) }
         var showKeepFree by remember { mutableStateOf(false) }
 
@@ -65,6 +82,25 @@ internal fun LazyListScope.downloadsSettingsContent(
             isTablet = isTablet,
         ) {
             SettingsGroup(isTablet = isTablet) {
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.downloads_preferred_resolution_title),
+                    description = stringResource(preferredResolution.label),
+                    isTablet = isTablet,
+                    onClick = { showResolutionDialog = true },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                listOf(
+                    DownloadConcurrencyLimit.TotalDownloads,
+                    DownloadConcurrencyLimit.ConcurrentShows,
+                    DownloadConcurrencyLimit.EpisodesPerShow,
+                ).forEach { limit ->
+                    ConcurrencyLimitRow(
+                        limit = limit,
+                        value = concurrencyLimits.getValue(limit),
+                        isTablet = isTablet,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                }
                 SettingsSwitchRow(
                     title = stringResource(Res.string.downloads_allow_mobile_data_title),
                     description = stringResource(Res.string.downloads_allow_mobile_data_description),
@@ -80,6 +116,16 @@ internal fun LazyListScope.downloadsSettingsContent(
                     isTablet = isTablet,
                     onCheckedChange = DownloadsSettingsRepository::setShowDownloadButton,
                 )
+                if (isIos) {
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.downloads_legacy_mode_title),
+                        description = stringResource(Res.string.downloads_legacy_mode_description),
+                        checked = legacyDownloads,
+                        isTablet = isTablet,
+                        onCheckedChange = DownloadsSettingsRepository::setLegacyDownloads,
+                    )
+                }
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = stringResource(Res.string.downloads_delete_when_finished_title),
@@ -250,6 +296,20 @@ internal fun LazyListScope.downloadsSettingsContent(
             }
         }
 
+        if (showResolutionDialog) {
+            SettingsChoiceDialog(
+                title = stringResource(Res.string.downloads_preferred_resolution_title),
+                options = DownloadPreferredResolution.entries,
+                selected = preferredResolution,
+                label = { stringResource(it.label) },
+                onSelect = {
+                    DownloadsSettingsRepository.setPreferredResolution(it)
+                    showResolutionDialog = false
+                },
+                onDismiss = { showResolutionDialog = false },
+            )
+        }
+
         if (showPicker) {
             DownloadLocationPicker(
                 onLocationSelected = { uri ->
@@ -272,3 +332,46 @@ internal expect fun DownloadLocationPicker(
 )
 
 internal expect fun formatUriForDisplay(uri: String): String
+
+/** A settings row for a download concurrency limit, with its own picker dialog. */
+@Composable
+private fun ConcurrencyLimitRow(
+    limit: DownloadConcurrencyLimit,
+    value: Int,
+    isTablet: Boolean,
+) {
+    val (titleRes, countLabel) = when (limit) {
+        DownloadConcurrencyLimit.TotalDownloads ->
+            Res.string.downloads_max_concurrent_title to Res.plurals.downloads_count
+        DownloadConcurrencyLimit.ConcurrentShows ->
+            Res.string.downloads_max_concurrent_shows_title to Res.plurals.downloads_shows_count
+        DownloadConcurrencyLimit.EpisodesPerShow ->
+            Res.string.downloads_max_series_episode_concurrent_title to Res.plurals.downloads_episodes_count
+    }
+    val title = stringResource(titleRes)
+    var showDialog by remember { mutableStateOf(false) }
+    val formatCount: @Composable (Int) -> String = { count ->
+        pluralStringResource(countLabel, count, count)
+    }
+
+    SettingsNavigationRow(
+        title = title,
+        description = formatCount(value),
+        isTablet = isTablet,
+        onClick = { showDialog = true },
+    )
+
+    if (showDialog) {
+        SettingsChoiceDialog(
+            title = title,
+            options = (1..DownloadConcurrencyLimit.MAX_VALUE).toList(),
+            selected = value,
+            label = formatCount,
+            onSelect = {
+                DownloadsSettingsRepository.setConcurrencyLimit(limit, it)
+                showDialog = false
+            },
+            onDismiss = { showDialog = false },
+        )
+    }
+}

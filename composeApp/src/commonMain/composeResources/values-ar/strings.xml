@@ -2527,8 +2527,6 @@
 <string name="offline_banner_saved_data">غير متصل: عرض البيانات المحفوظة</string>
 <string name="submit_intro_segment_preview">Preview</string>
 
-<string name="collections_editor_source_count">%1$d مصدر · %2$s</string>
-<string name="collections_folder_count">%1$d مجلد</string>
 <string name="player_error_stream_expired">انتهت صلاحية رابط البث. يرجى اختيار مصدر آخر.</string>
 <string name="player_error_stream_removed">رابط البث منتهي الصلاحية أو تم حذفه. يرجى اختيار مصدر آخر.</string>
 <string name="player_error_stream_rate_limited">طلبات كثيرة جداً لمصدر البث. انتظر لحظة ثم حاول مجدداً.</string>

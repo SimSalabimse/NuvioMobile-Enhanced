@@ -1,8 +1,6 @@
 package com.nuvio.app.features.home.components
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -33,7 +30,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -49,16 +45,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.flow.collectLatest
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,21 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.testTag
-import com.nuvio.app.core.ui.heroDecodePixels
-import com.nuvio.app.core.ui.heroImageRequest
-import com.nuvio.app.core.ui.SoftBottomFade
-import com.nuvio.app.core.ui.platformPhysicalTopInset
-import com.nuvio.app.core.ui.systemReduceMotionEnabled
-import com.nuvio.app.features.home.HOME_FOREGROUND_GAP_DP
-import com.nuvio.app.features.home.HOME_HERO_ART_TAG
-import com.nuvio.app.features.home.homeHeroSideInsetDp
-import com.nuvio.app.features.home.HOME_HERO_CONTENT_TAG
-import com.nuvio.app.features.home.HOME_HERO_DOTS_TAG
-import com.nuvio.app.features.home.HOME_HERO_LOGO_TAG
-import com.nuvio.app.features.home.homeContentTopInsetDp
-import com.nuvio.app.features.home.homeHeroTopPaddingDp
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -89,6 +69,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,26 +80,19 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
-import coil3.size.Precision
 import com.nuvio.app.core.build.AppFeaturePolicy
-import com.nuvio.app.core.perf.rememberPlaybackQuiet
 import com.nuvio.app.core.build.TrailerPlaybackMode
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
-import com.nuvio.app.core.ui.atLeastIosHitTarget
 import com.nuvio.app.core.ui.LocalDynamicArtworkBackgroundColor
 import com.nuvio.app.core.ui.platformPhysicalTopInset
+import com.nuvio.app.features.home.HOME_HERO_ART_TAG
+import com.nuvio.app.features.home.HOME_HERO_CONTENT_TAG
+import com.nuvio.app.features.home.HOME_HERO_DOTS_TAG
+import com.nuvio.app.features.home.HOME_HERO_LOGO_TAG
+import com.nuvio.app.features.home.homeContentTopInsetDp
 import com.nuvio.app.core.ui.rememberDynamicArtworkBackgroundEnabled
 import com.nuvio.app.core.ui.PrefetchArtworkDominantColors
-import com.nuvio.app.core.ui.HeroArtworkFit
 import com.nuvio.app.core.ui.focusedAlignment
-import com.nuvio.app.core.ui.heroArtworkDecision
-import com.nuvio.app.core.ui.heroImageHeightFraction
-import com.nuvio.app.core.ui.nuvioSafeBottomPadding
-import com.nuvio.app.features.details.accessibilityTextSize
-import com.nuvio.app.features.details.accessibleHeroTitleStyle
-import com.nuvio.app.core.ui.phonePortraitHeroArtwork
-import com.nuvio.app.core.ui.portraitHeroFrame
-import com.nuvio.app.core.ui.rememberHeroArtworkSize
 import com.nuvio.app.core.ui.rememberBackdropFocusState
 import com.nuvio.app.core.ui.revealAlpha
 import com.nuvio.app.core.ui.heroStretchHeight
@@ -141,11 +115,12 @@ import com.nuvio.app.features.trailer.TrailerPlaybackSource
 import com.nuvio.app.core.ui.centeredVerticalBarPadding
 import com.nuvio.app.core.ui.withVerticalBar
 import com.nuvio.app.features.home.stableKey
-import com.nuvio.app.navigation.LocalUseNativeNavigation
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
@@ -204,25 +179,6 @@ internal val HERO_CARD_CORNER_RADIUS = 28.dp
 internal val HERO_CARD_HORIZONTAL_PADDING = 12.dp
 internal val HERO_CARD_TOP_PADDING = 8.dp
 
-/**
- * Test seam for the live top inset. Production leaves this null and reads the window.
- * A provided value is the inset the hero must clear. It is not a stand-in for the picture height.
- */
-internal val LocalHomeContentTopInset = compositionLocalOf<Dp?> { null }
-
-/** Status bar and window top, once. The tab host does not consume the top inset. */
-@Composable
-internal fun homeContentTopInset(): Dp {
-    LocalHomeContentTopInset.current?.let { return it.coerceAtLeast(0.dp) }
-    val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().value
-    val windowTop = platformPhysicalTopInset().value
-    val safeDrawing = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
-        .asPaddingValues()
-        .calculateTopPadding()
-        .value
-    return homeContentTopInsetDp(status, windowTop, safeDrawing).dp
-}
-
 internal fun heroUsesWideArtwork(
     maxWidth: Dp,
     viewportHeight: Dp?,
@@ -255,6 +211,22 @@ internal data class HomeHeroLayout(
     val logoWidthFraction: Float,
 )
 
+/** Test seam for the live top inset. Production leaves this null and reads the window. */
+internal val LocalHomeContentTopInset = compositionLocalOf<Dp?> { null }
+
+/** Status bar and window top, once. The tab host does not consume the top inset. */
+@Composable
+internal fun homeContentTopInset(): Dp {
+    LocalHomeContentTopInset.current?.let { return it.coerceAtLeast(0.dp) }
+    val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().value
+    val windowTop = platformPhysicalTopInset().value
+    val safeDrawing = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
+        .asPaddingValues()
+        .calculateTopPadding()
+        .value
+    return homeContentTopInsetDp(status, windowTop, safeDrawing).dp
+}
+
 @Composable
 internal fun HomeHeroSection(
     items: List<MetaPreview>,
@@ -262,7 +234,6 @@ internal fun HomeHeroSection(
     viewportHeight: Dp? = null,
     mobileBelowSectionHeightHint: Dp? = null,
     heroStyle: HomeHeroStyle = HomeHeroStyle.FULL_BLEED,
-    heroFullWidth: Boolean = false,
     listState: LazyListState? = null,
     stretchPx: () -> Float = { 0f },
     trailerPlaybackEnabled: Boolean = false,
@@ -274,7 +245,6 @@ internal fun HomeHeroSection(
     onActiveArtworkChange: ((String?) -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
-    val reduceMotion = systemReduceMotionEnabled()
 
     val pagerState = key(items.size) {
         rememberPagerState(
@@ -297,53 +267,30 @@ internal fun HomeHeroSection(
         pagerState.scrollToPage(pagerState.currentPage)
     }
 
-    // Finger on the hero, so the settle guard leaves a drag alone.
-    val heroPointerDown = remember(pagerState) { mutableStateOf(false) }
-
     ScreenActivityEffect(pagerState) { active ->
-        // Leaving and coming back both snap to one page: a crossfade interrupted by the app going
-        // to the background used to stay half way, two slides blended.
-        pagerState.stopScroll(MutatePriority.PreventUserInput)
-        pagerState.scrollToPage(heroNearestPage(pagerState))
-        if (!active) heroPointerDown.value = false
-    }
-
-    // The hero draws its slides from the pager offset, so any offset left between pages shows two
-    // backdrops, logos and metadata lines at about half alpha. The custom swipe moves the pager
-    // with dispatchRawDelta, outside any scroll, and a cancelled gesture (the list or the system
-    // taking the pointer) or an animation cancelled with nothing after it never settled it.
-    // Whenever nothing is scrolling and no finger is down, an offset left behind is animated
-    // to the nearest page.
-    LaunchedEffect(pagerState) {
-        snapshotFlow {
-            Triple(pagerState.isScrollInProgress, heroPointerDown.value, pagerState.currentPageOffsetFraction)
-        }.collectLatest { (scrolling, pointerDown, fraction) ->
-            if (scrolling || pointerDown || abs(fraction) < 0.001f) return@collectLatest
-            delay(HERO_SETTLE_GRACE_MS)
-            // Launched outside collectLatest: this animation flips isScrollInProgress, which
-            // would otherwise cancel it half way and leave the offset it is meant to clear.
-            coroutineScope.launch { pagerState.animateScrollToPage(heroNearestPage(pagerState)) }
+        if (!active) {
+            pagerState.stopScroll(MutatePriority.PreventUserInput)
+            pagerState.scrollToPage(pagerState.currentPage)
         }
     }
 
-    val autoScrollPlaybackQuiet = rememberPlaybackQuiet()
-    ScreenActivityEffect(autoScrollPage, items.size, effectiveTrailerPlaybackEnabled, autoScrollPlaybackQuiet) { active ->
-        if (!active || items.size <= 1 || effectiveTrailerPlaybackEnabled || autoScrollPlaybackQuiet) return@ScreenActivityEffect
+    var heroTouchCount by remember { mutableIntStateOf(0) }
+    ScreenActivityEffect(autoScrollPage, items.size, effectiveTrailerPlaybackEnabled, heroTouchCount) { active ->
+        if (!active || items.size <= 1 || effectiveTrailerPlaybackEnabled) return@ScreenActivityEffect
         delay(HERO_AUTO_SCROLL_INTERVAL_MS)
         while (pagerState.isScrollInProgress) {
             delay(100L)
         }
 
         val nextPage = pagerState.currentPage + 1
-        if (reduceMotion) {
-            pagerState.scrollToPage(nextPage)
-        } else {
+        withContext(NonCancellable) {
             pagerState.animateScrollToPage(nextPage)
         }
     }
 
     val isCardStyle = heroStyle == HomeHeroStyle.CARD
-    val foregroundTop = HOME_FOREGROUND_GAP_DP.dp
+    // Home already places this column below the status inset, once. The card keeps its own
+    // margin. Full-bleed stays flush with that column, so the picture starts at the safe area.
     val cardInsetModifier = if (isCardStyle) {
         Modifier.padding(
             top = HERO_CARD_TOP_PADDING,
@@ -360,9 +307,7 @@ internal fun HomeHeroSection(
     }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = homeHeroTopPaddingDp(isCardStyle, 0f).dp),
+        modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         BoxWithConstraints(
@@ -373,11 +318,10 @@ internal fun HomeHeroSection(
                     pagerState = pagerState,
                     itemCount = items.size,
                     coroutineScope = coroutineScope,
-                    pointerDown = heroPointerDown,
+                    onTouch = { heroTouchCount += 1 },
                 )
                 .clip(heroShape),
         ) {
-            val heroFrameWidth = maxWidth
             val baseLayout = homeHeroLayout(
                 maxWidthDp = maxWidth.value,
                 viewportHeightDp = viewportHeight?.value,
@@ -401,11 +345,7 @@ internal fun HomeHeroSection(
                 else -> HomeHeroArtworkSource.POSTER
             }
             val artworkParallax = if (isCardStyle) 0f else HERO_BACKGROUND_PARALLAX
-            // Phone portrait is the orientation, not a reserved slot taller than the picture.
-            val phonePortrait = !isCardStyle && !layout.isTablet &&
-                (viewportHeight == null || viewportHeight >= maxWidth)
-            val portraitFrame = phonePortrait || portraitHeroFrame(heroFrameWidth.value, layout.heroHeight.value)
-            val artworkBaseScale = if (isCardStyle || portraitFrame) 1f else HERO_BACKGROUND_SCALE
+            val artworkBaseScale = if (isCardStyle) 1f else HERO_BACKGROUND_SCALE
             val heroWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
             val heroHeightPx = with(LocalDensity.current) { layout.heroHeight.toPx() }
             val scrollOffsetPx by remember(listState, heroHeightPx) {
@@ -435,8 +375,7 @@ internal fun HomeHeroSection(
             LaunchedEffect(onActiveArtworkChange, activeArtworkUrl) {
                 onActiveArtworkChange?.invoke(activeArtworkUrl)
             }
-            val playbackQuiet = rememberPlaybackQuiet()
-            if (onActiveArtworkChange != null && rememberDynamicArtworkBackgroundEnabled() && !playbackQuiet) {
+            if (onActiveArtworkChange != null && rememberDynamicArtworkBackgroundEnabled()) {
                 val heroArtworkUrls = remember(items, effectiveArtworkSource) {
                     items.mapNotNull { item -> heroArtworkUrl(item, effectiveArtworkSource) }
                 }
@@ -444,28 +383,17 @@ internal fun HomeHeroSection(
             }
 
             val platformContext = LocalPlatformContext.current
-            LaunchedEffect(pagerState.settledPage, items, effectiveArtworkSource, playbackQuiet) {
-                if (playbackQuiet) return@LaunchedEffect
+            LaunchedEffect(pagerState.settledPage, items, effectiveArtworkSource) {
                 val settled = pagerState.settledPage
                 val neighbours = listOf(settled + 1, settled - 1)
                     .filter { page -> page >= 0 && items.size > 1 }
                     .map { page -> items[page % items.size] }
                     .distinct()
                 val imageLoader = SingletonImageLoader.get(platformContext)
-                val (prefetchWidth, prefetchHeight) = heroDecodePixels(
-                    heroWidthPx.toInt().coerceAtLeast(1),
-                    heroHeightPx.toInt().coerceAtLeast(1),
-                )
                 neighbours.forEach { item ->
                     listOfNotNull(heroArtworkUrl(item, effectiveArtworkSource), item.logo?.takeIf { it.isNotBlank() })
                         .forEach { url ->
-                            imageLoader.enqueue(
-                                ImageRequest.Builder(platformContext)
-                                    .data(url)
-                                    .size(prefetchWidth, prefetchHeight)
-                                    .precision(Precision.INEXACT)
-                                    .build(),
-                            )
+                            imageLoader.enqueue(ImageRequest.Builder(platformContext).data(url).build())
                         }
                 }
                 neighbours.forEach { item ->
@@ -532,18 +460,10 @@ internal fun HomeHeroSection(
                 }
             }
 
-            var heroCopyHeightPx by remember { mutableFloatStateOf(0f) }
-            val copyHeight = with(LocalDensity.current) { heroCopyHeightPx.toDp() }
-            // A tall title, logo, meta row and overview need a taller picture so they
-            // stay inside it. The picture itself starts below the status inset.
-            val artworkSlotHeight = maxOf(layout.heroHeight, foregroundTop + copyHeight)
-            val sideInset = homeHeroSideInsetDp(fullWidth = heroFullWidth, cardStyle = isCardStyle).dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = sideInset)
-                    .heroStretchHeight(artworkSlotHeight, stretchPx)
-                    .testTag(HOME_HERO_ART_TAG),
+                    .heroStretchHeight(layout.heroHeight, stretchPx),
             ) {
                 HorizontalPager(
                     state = pagerState,
@@ -561,7 +481,7 @@ internal fun HomeHeroSection(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(artworkSlotHeight)
+                            .height(layout.heroHeight)
                             .heroStretchZoom(stretchPx),
                     ) {
                         visiblePages.forEach { layer ->
@@ -570,61 +490,11 @@ internal fun HomeHeroSection(
                             val isCurrentLayer = layer.page == currentPage
                             key(effectiveArtworkSource, item.type, item.id, artworkUrl) {
                                 val backdropFocus = rememberBackdropFocusState(artworkUrl)
-                                val artworkSize = rememberHeroArtworkSize(artworkUrl)
-                                val artwork = if (phonePortrait) {
-                                    phonePortraitHeroArtwork()
-                                } else {
-                                    heroArtworkDecision(
-                                        imageWidth = artworkSize.width,
-                                        imageHeight = artworkSize.height,
-                                        frameWidth = heroFrameWidth.value,
-                                        frameHeight = artworkSlotHeight.value,
-                                        landscapeExtraScale = if (isCardStyle) 1f else HERO_BACKGROUND_SCALE,
-                                        portrait = portraitFrame,
-                                    )
-                                }
-                                val portrait = artwork.fit != HeroArtworkFit.CropLandscape
-                                val imageFraction = if (phonePortrait) {
-                                    1f
-                                } else {
-                                    heroImageHeightFraction(
-                                        artwork,
-                                        heroFrameWidth.value,
-                                        artworkSlotHeight.value,
-                                        portrait = portraitFrame,
-                                    )
-                                }
-                                val scrollScale = if (artwork.scrollScaleEnabled && !isCardStyle) {
-                                    heroBackgroundScrollScale(scrollOffsetPx)
-                                } else {
-                                    1f
-                                }
-                                val drawnScale = artwork.extraScale * scrollScale
-                                val decodeWidth = with(LocalDensity.current) {
-                                    (heroFrameWidth * artwork.widthFraction).roundToPx()
-                                }
-                                val decodeHeight = with(LocalDensity.current) {
-                                    (artworkSlotHeight * imageFraction).roundToPx()
-                                }
                                 AsyncImage(
-                                    model = heroImageRequest(
-                                        platformContext,
-                                        artworkUrl,
-                                        decodeWidth,
-                                        decodeHeight,
-                                    ),
+                                    model = artworkUrl,
                                     contentDescription = item.name,
                                     modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .fillMaxWidth(artwork.widthFraction)
-                                        .fillMaxHeight(imageFraction)
-                                        .then(
-                                            if (portrait) {
-                                                Modifier.background(MaterialTheme.colorScheme.background)
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
+                                        .fillMaxSize()
                                         .graphicsLayer {
                                             val offset = heroPageOffset(pagerState, layer.page)
                                             val visibility = (1f - abs(offset)).coerceIn(0f, 1f)
@@ -633,32 +503,19 @@ internal fun HomeHeroSection(
                                                 visibility > 0f -> 1f
                                                 else -> 0f
                                             }
-                                            translationX = if (portrait) 0f else -offset * heroWidthPx * artworkParallax
-                                            translationY = if (portrait || isCardStyle) {
-                                                0f
-                                            } else {
-                                                heroBackgroundScrollTranslationY(scrollOffsetPx)
-                                            }
-                                            scaleX = drawnScale
-                                            scaleY = drawnScale
+                                            translationX = -offset * heroWidthPx * artworkParallax
+                                            translationY = if (isCardStyle) 0f else heroBackgroundScrollTranslationY(scrollOffsetPx)
+                                            scaleX = artworkBaseScale *
+                                                if (isCardStyle) 1f else heroBackgroundScrollScale(scrollOffsetPx)
+                                            scaleY = artworkBaseScale *
+                                                if (isCardStyle) 1f else heroBackgroundScrollScale(scrollOffsetPx)
                                         },
-                                    alignment = if (artwork.horizontalFocus) {
-                                        backdropFocus.focusedAlignment(
-                                            if (layout.isTablet) Alignment.TopCenter else Alignment.Center,
-                                        )
-                                    } else {
-                                        Alignment.Center
-                                    },
-                                    contentScale = if (artwork.fit == HeroArtworkFit.PosterColumn) {
-                                        ContentScale.Fit
-                                    } else {
-                                        ContentScale.Crop
-                                    },
-                                    onSuccess = { state ->
-                                        val image = state.result.image
-                                        artworkSize.onImageLoaded(image.width, image.height)
-                                        backdropFocus.onImageLoaded(image)
-                                    },
+                                    alignment = backdropFocus.focusedAlignment(
+                                        if (layout.isTablet) Alignment.TopCenter else Alignment.Center,
+                                    ),
+                                    contentScale = ContentScale.Crop,
+                                    onSuccess = { state -> backdropFocus.onImageLoaded(state.result.image) },
+                                    onError = { backdropFocus.onImageFailed() },
                                 )
                             }
                         }
@@ -681,44 +538,15 @@ internal fun HomeHeroSection(
                                     HomeHeroTrailerPlaybackPositionStore.get(heroTrailerItemKey)
                                 },
                                 modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .fillMaxHeight(
-                                        if (phonePortrait || !portraitFrame) {
-                                            1f
-                                        } else {
-                                            heroImageHeightFraction(
-                                                heroArtworkDecision(
-                                                    imageWidth = 16,
-                                                    imageHeight = 9,
-                                                    frameWidth = heroFrameWidth.value,
-                                                    frameHeight = artworkSlotHeight.value,
-                                                    landscapeExtraScale = 1f,
-                                                    portrait = true,
-                                                ),
-                                                heroFrameWidth.value,
-                                                artworkSlotHeight.value,
-                                                portrait = true,
-                                            )
-                                        },
-                                    )
+                                    .fillMaxSize()
                                     .graphicsLayer {
                                         val currentPageOffset = pagerState.currentPageOffsetFraction
                                         val currentPageVisibility = (1f - abs(currentPageOffset)).coerceIn(0f, 1f)
                                         alpha = trailerReadyAlpha * currentPageVisibility
-                                        translationX = if (portraitFrame) 0f else -currentPageOffset * heroWidthPx * artworkParallax
-                                        translationY = if (isCardStyle || portraitFrame) {
-                                            0f
-                                        } else {
-                                            heroBackgroundScrollTranslationY(scrollOffsetPx)
-                                        }
-                                        val trailerScroll = if (isCardStyle || portraitFrame) {
-                                            1f
-                                        } else {
-                                            heroBackgroundScrollScale(scrollOffsetPx)
-                                        }
-                                        scaleX = artworkBaseScale * trailerScroll
-                                        scaleY = artworkBaseScale * trailerScroll
+                                        translationX = -currentPageOffset * heroWidthPx * artworkParallax
+                                        translationY = if (isCardStyle) 0f else heroBackgroundScrollTranslationY(scrollOffsetPx)
+                                        scaleX = artworkBaseScale * if (isCardStyle) 1f else heroBackgroundScrollScale(scrollOffsetPx)
+                                        scaleY = artworkBaseScale * if (isCardStyle) 1f else heroBackgroundScrollScale(scrollOffsetPx)
                                     },
                                 onReady = {
                                     if (!heroTrailerFinished) heroTrailerReady = true
@@ -743,11 +571,33 @@ internal fun HomeHeroSection(
                     if (!isCardStyle) {
                         val heroFadeColorState = LocalDynamicArtworkBackgroundColor.current
                         val themeBackground = MaterialTheme.colorScheme.background
-                        val copyHeight = with(LocalDensity.current) { heroCopyHeightPx.toDp() }
-                        SoftBottomFade(
-                            height = (copyHeight + 88.dp).coerceAtLeast(layout.bottomFadeHeight),
-                            color = heroFadeColorState?.value ?: themeBackground,
-                            modifier = Modifier.align(Alignment.BottomCenter),
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    val fade = heroFadeColorState?.value ?: themeBackground
+                                    drawRect(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                fade.copy(alpha = 0.02f),
+                                                fade.copy(alpha = 0.12f),
+                                                fade.copy(alpha = 0.34f),
+                                                fade.copy(alpha = 0.78f),
+                                            ),
+                                        ),
+                                    )
+                                },
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(layout.bottomFadeHeight)
+                                .align(Alignment.BottomCenter)
+                                .drawBehind {
+                                    val fade = heroFadeColorState?.value ?: themeBackground
+                                    drawRect(Brush.verticalGradient(colors = listOf(fade.copy(alpha = 0f), fade)))
+                                },
                         )
                     }
 
@@ -755,6 +605,7 @@ internal fun HomeHeroSection(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .testTag(HOME_HERO_ART_TAG)
                                 .clickable(enabled = onItemClick != null) {
                                     onItemClick?.invoke(currentItem)
                                 },
@@ -763,30 +614,61 @@ internal fun HomeHeroSection(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .testTag(HOME_HERO_ART_TAG)
                                 .clickable(enabled = onItemClick != null) {
                                     onItemClick?.invoke(currentItem)
                                 },
                         )
-                        Box(
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .testTag(HOME_HERO_CONTENT_TAG)
+                                .padding(
+                                    if (layout.isTablet) {
+                                        PaddingValues(horizontal = layout.contentHorizontalPadding).withVerticalBar()
+                                    } else {
+                                        centeredVerticalBarPadding(layout.contentHorizontalPadding)
+                                    },
+                                )
+                                .padding(vertical = layout.contentVerticalPadding),
+                            horizontalAlignment = if (layout.isTablet) Alignment.Start else Alignment.CenterHorizontally,
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = foregroundTop),
+                                    .fillMaxWidth(layout.contentWidthFraction)
+                                    .widthIn(max = layout.contentMaxWidth),
+                                contentAlignment = Alignment.BottomStart,
                             ) {
-                                HomeHeroCopy(
-                                    items = items,
-                                    visiblePages = visiblePages,
-                                    layout = layout,
+                                visiblePages.forEach { layer ->
+                                    val layerItem = items[layer.itemIndex]
+                                    key(layerItem.stableKey()) {
+                                    Box(
+                                        modifier = Modifier.graphicsLayer {
+                                            val offset = heroPageOffset(pagerState, layer.page)
+                                            val visibility = (1f - abs(offset)).coerceIn(0f, 1f)
+                                            alpha = ((visibility - 0.5f) * 2f).coerceIn(0f, 1f)
+                                            translationX = -offset * heroWidthPx * HERO_CONTENT_PARALLAX
+                                        },
+                                    ) {
+                                        HeroContentBlock(
+                                            item = layerItem,
+                                            layout = layout,
+                                            showImdbRating = showImdbRating,
+                                            showMdbListRatings = showMdbListRatings,
+                                            onItemClick = onItemClick,
+                                        )
+                                    }
+                                    }
+                                }
+                            }
+
+                            if (items.size > 1) {
+                                Spacer(modifier = Modifier.height(if (layout.isTablet) 16.dp else 18.dp))
+                                HeroPageIndicator(
+                                    itemCount = items.size,
                                     pagerState = pagerState,
                                     coroutineScope = coroutineScope,
-                                    heroWidthPx = heroWidthPx,
-                                    showImdbRating = showImdbRating,
-                                    showMdbListRatings = showMdbListRatings,
-                                    onItemClick = onItemClick,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .wrapContentHeight(unbounded = true)
-                                        .onSizeChanged { heroCopyHeightPx = it.height.toFloat() }
-                                        .testTag(HOME_HERO_CONTENT_TAG),
                                 )
                             }
                         }
@@ -794,35 +676,27 @@ internal fun HomeHeroSection(
 
                     if (heroTrailerReady && heroTrailerPlaybackSource != null) {
                         val muteIconSize = 20.dp
-                        val muteLabel = stringResource(
-                            if (heroTrailerMuted) {
-                                Res.string.compose_player_muted
-                            } else {
-                                Res.string.compose_player_volume
-                            },
-                        )
+                        val muteTopPadding = 12.dp
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(
-                                    top = if (isCardStyle) 12.dp else foregroundTop,
+                                    top = muteTopPadding,
                                     end = if (layout.isTablet) 32.dp else 18.dp,
                                 )
-                                .size((muteIconSize + 16.dp).atLeastIosHitTarget())
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.35f))
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                    onClickLabel = muteLabel,
                                 ) {
                                     HeroTrailerAudioState.toggleMuted(HeroTrailerSurface.Home)
-                                },
-                            contentAlignment = Alignment.Center,
+                                }
+                                .padding(8.dp),
                         ) {
                             Icon(
                                 imageVector = if (heroTrailerMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = muteLabel,
+                                contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(muteIconSize),
                             )
@@ -830,75 +704,10 @@ internal fun HomeHeroSection(
                     }
                 }
             }
+        }
 
         if (isCardStyle && items.size > 1) {
             Spacer(modifier = Modifier.height(12.dp))
-            HeroPageIndicator(
-                itemCount = items.size,
-                pagerState = pagerState,
-                coroutineScope = coroutineScope,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeHeroCopy(
-    items: List<MetaPreview>,
-    visiblePages: List<HeroPageLayer>,
-    layout: HomeHeroLayout,
-    pagerState: PagerState,
-    coroutineScope: CoroutineScope,
-    heroWidthPx: Float,
-    showImdbRating: Boolean,
-    showMdbListRatings: Boolean,
-    onItemClick: ((MetaPreview) -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(
-                if (layout.isTablet) {
-                    PaddingValues(horizontal = layout.contentHorizontalPadding).withVerticalBar()
-                } else {
-                    centeredVerticalBarPadding(layout.contentHorizontalPadding)
-                },
-            )
-            .padding(vertical = layout.contentVerticalPadding),
-        horizontalAlignment = if (layout.isTablet) Alignment.Start else Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(layout.contentWidthFraction)
-                .widthIn(max = layout.contentMaxWidth),
-            contentAlignment = Alignment.BottomStart,
-        ) {
-            visiblePages.forEach { layer ->
-                val layerItem = items[layer.itemIndex]
-                key(layerItem.stableKey()) {
-                    Box(
-                        modifier = Modifier.graphicsLayer {
-                            val offset = heroPageOffset(pagerState, layer.page)
-                            val visibility = (1f - abs(offset)).coerceIn(0f, 1f)
-                            alpha = ((visibility - 0.5f) * 2f).coerceIn(0f, 1f)
-                            translationX = -offset * heroWidthPx * HERO_CONTENT_PARALLAX
-                        },
-                    ) {
-                        HeroContentBlock(
-                            item = layerItem,
-                            layout = layout,
-                            showImdbRating = showImdbRating,
-                            showMdbListRatings = showMdbListRatings,
-                            onItemClick = onItemClick,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (items.size > 1) {
-            Spacer(modifier = Modifier.height(if (layout.isTablet) 16.dp else 12.dp))
             HeroPageIndicator(
                 itemCount = items.size,
                 pagerState = pagerState,
@@ -978,12 +787,10 @@ internal fun HomeHeroReservedSpace(
     heroStyle: HomeHeroStyle = HomeHeroStyle.FULL_BLEED,
 ) {
     val isCardStyle = heroStyle == HomeHeroStyle.CARD
-    val contentTopInset = homeContentTopInset()
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = homeHeroTopPaddingDp(isCardStyle, contentTopInset.value).dp)
             .then(
                 if (isCardStyle) {
                     Modifier.padding(
@@ -1039,11 +846,10 @@ private fun HeroContentBlock(
     }
     val logoUrl = item.logo?.takeIf { it.isNotBlank() }
 
-    val reduceMotion = systemReduceMotionEnabled()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = if (reduceMotion) snap() else spring()),
+            .animateContentSize(),
         horizontalAlignment = if (layout.isTablet) Alignment.Start else Alignment.CenterHorizontally,
     ) {
         if (logoUrl != null && !logoLoadError) {
@@ -1062,29 +868,25 @@ private fun HeroContentBlock(
                 onError = { logoLoadError = true },
             )
         } else {
-            val titleStyle = MaterialTheme.typography.displaySmall
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = item.name,
-                    modifier = Modifier
-                        .testTag(HOME_HERO_LOGO_TAG)
-                        .fillMaxWidth()
-                        .clickable(enabled = onItemClick != null) {
-                            onItemClick?.invoke(item)
-                        },
-                    style = accessibleHeroTitleStyle(
-                        titleStyle,
-                        maxWidth.value,
-                        item.name,
-                        LocalDensity.current.fontScale,
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.Black,
-                    textAlign = if (layout.isTablet) TextAlign.Start else TextAlign.Center,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = item.name,
+                modifier = Modifier
+                    .testTag(HOME_HERO_LOGO_TAG)
+                    .fillMaxWidth()
+                    .clickable(enabled = onItemClick != null) {
+                        onItemClick?.invoke(item)
+                    },
+                style = if (layout.isTablet) {
+                    MaterialTheme.typography.displaySmall
+                } else {
+                    MaterialTheme.typography.displaySmall
+                },
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Black,
+                textAlign = if (layout.isTablet) TextAlign.Start else TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         val detailsState = remember(item.type, item.id) {
@@ -1115,12 +917,14 @@ private fun HeroContentBlock(
         val synopsis = (item.description ?: details?.description)?.trim()?.takeIf { it.isNotBlank() }
 
         Spacer(modifier = Modifier.height(12.dp))
-        HomeHeroMetaRows(
-            item = metaItem,
-            isTablet = layout.isTablet,
-            showImdbRating = showImdbRating,
-            showMdbListRatings = showMdbListRatings,
-        )
+        Box {
+            HomeHeroMetaRows(
+                item = metaItem,
+                isTablet = layout.isTablet,
+                showImdbRating = showImdbRating,
+                showMdbListRatings = showMdbListRatings,
+            )
+        }
 
         if (synopsis != null) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -1130,12 +934,9 @@ private fun HeroContentBlock(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
                 textAlign = if (layout.isTablet) TextAlign.Start else TextAlign.Center,
-                maxLines = 4,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (accessibilityTextSize(LocalDensity.current.fontScale)) {
-            Spacer(modifier = Modifier.height(nuvioSafeBottomPadding()))
         }
     }
 }
@@ -1261,86 +1062,67 @@ private fun Modifier.homeHeroPagerGesture(
     pagerState: PagerState,
     itemCount: Int,
     coroutineScope: CoroutineScope,
-    pointerDown: MutableState<Boolean>,
+    onTouch: () -> Unit = {},
 ): Modifier {
     if (itemCount <= 1) return this
 
     return pointerInput(pagerState, itemCount) {
         awaitEachGesture {
             val down = awaitFirstDown(pass = PointerEventPass.Initial)
-            pointerDown.value = true
-            try {
-                val widthPx = size.width.toFloat().takeIf { it > 0f } ?: return@awaitEachGesture
-                val velocityTracker = VelocityTracker().apply {
-                    addPosition(down.uptimeMillis, down.position)
-                }
-                val startPage = pagerState.currentPage
-                var totalDx = 0f
-                var totalDy = 0f
-                var dragging = false
+            onTouch()
+            val widthPx = size.width.toFloat().takeIf { it > 0f } ?: return@awaitEachGesture
+            val velocityTracker = VelocityTracker().apply {
+                addPosition(down.uptimeMillis, down.position)
+            }
+            val startPage = pagerState.currentPage
+            var totalDx = 0f
+            var totalDy = 0f
+            var dragging = false
 
-                while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+            while (true) {
+                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
 
-                    if (!change.pressed) {
-                        if (dragging) {
-                            val targetPage = resolveHeroTargetPage(
-                                startPage = startPage,
-                                pageCount = pagerState.pageCount,
-                                totalDx = totalDx,
-                                velocityX = velocityTracker.calculateVelocity().x,
-                                widthPx = widthPx,
-                            )
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage(targetPage)
-                            }
-                        }
-                        break
-                    }
-
-                    val delta = change.position - change.previousPosition
-                    totalDx += delta.x
-                    totalDy += delta.y
-
-                    if (!dragging) {
-                        val horizontalDrag =
-                            abs(totalDx) > viewConfiguration.touchSlop && abs(totalDx) > abs(totalDy)
-                        val verticalDrag =
-                            abs(totalDy) > viewConfiguration.touchSlop && abs(totalDy) > abs(totalDx)
-
-                        when {
-                            verticalDrag -> break
-                            horizontalDrag -> dragging = true
-                            else -> continue
+                if (!change.pressed) {
+                    if (dragging) {
+                        val targetPage = resolveHeroTargetPage(
+                            startPage = startPage,
+                            pageCount = pagerState.pageCount,
+                            totalDx = totalDx,
+                            velocityX = velocityTracker.calculateVelocity().x,
+                            widthPx = widthPx,
+                        )
+                        coroutineScope.launch {
+                            pagerState.animateScrollToPage(targetPage)
                         }
                     }
-
-                    pagerState.dispatchRawDelta(-delta.x)
-                    change.consume()
+                    break
                 }
-            } finally {
-                // Lifted, cancelled or turned into a vertical scroll: the settle guard snaps any
-                // offset this drag left behind.
-                pointerDown.value = false
+
+                val delta = change.position - change.previousPosition
+                totalDx += delta.x
+                totalDy += delta.y
+
+                if (!dragging) {
+                    val horizontalDrag =
+                        abs(totalDx) > viewConfiguration.touchSlop && abs(totalDx) > abs(totalDy)
+                    val verticalDrag =
+                        abs(totalDy) > viewConfiguration.touchSlop && abs(totalDy) > abs(totalDx)
+
+                    when {
+                        verticalDrag -> break
+                        horizontalDrag -> dragging = true
+                        else -> continue
+                    }
+                }
+
+                pagerState.dispatchRawDelta(-delta.x)
+                change.consume()
             }
         }
     }
 }
-
-/** The page nearest to where the pager is drawn now. */
-private fun heroNearestPage(pagerState: PagerState): Int {
-    val fraction = pagerState.currentPageOffsetFraction
-    val page = when {
-        fraction > 0.5f -> pagerState.currentPage + 1
-        fraction < -0.5f -> pagerState.currentPage - 1
-        else -> pagerState.currentPage
-    }
-    return page.coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
-}
-
-private const val HERO_SETTLE_GRACE_MS = 150L
 
 private fun resolveHeroTargetPage(
     startPage: Int,

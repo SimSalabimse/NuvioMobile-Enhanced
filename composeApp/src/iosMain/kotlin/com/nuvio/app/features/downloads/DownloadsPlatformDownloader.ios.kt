@@ -3,10 +3,16 @@ package com.nuvio.app.features.downloads
 import com.nuvio.app.core.automation.AutomationStubs
 import com.nuvio.app.core.automation.AutomationTestMode
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.ObjCObjectVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.value
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,7 +20,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.download_failed
 import nuvio.composeapp.generated.resources.downloads_error_finalize_file_failed
+import nuvio.composeapp.generated.resources.downloads_error_open_partial_file_failed
+import nuvio.composeapp.generated.resources.downloads_error_partial_file_not_open
+import nuvio.composeapp.generated.resources.downloads_error_write_partial_file_failed
 import nuvio.composeapp.generated.resources.network_request_failed_http
 import org.jetbrains.compose.resources.getString
 import platform.Foundation.NSDate
@@ -37,11 +47,15 @@ import platform.Foundation.dateWithTimeIntervalSinceNow
 import platform.Foundation.writeToFile
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSURLRequestReloadIgnoringLocalCacheData
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSURLSessionConfiguration
 import platform.Foundation.NSURLSessionDownloadDelegateProtocol
 import platform.Foundation.NSURLSessionDownloadTask
+import platform.Foundation.NSURLResponse
+import platform.Foundation.NSURLSessionDataDelegateProtocol
+import platform.Foundation.NSURLSessionDataTask
 import platform.Foundation.NSURLSessionTask
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.setHTTPMethod
@@ -49,7 +63,9 @@ import platform.Foundation.setValue
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.valueForHTTPHeaderField
 import platform.UIKit.UIApplication
+import platform.posix.FILE
 import platform.posix.fclose
+import platform.posix.fflush
 import platform.posix.fopen
 import platform.posix.fread
 import platform.posix.fwrite
@@ -115,12 +131,19 @@ fun pauseDownloadsForAppBackground() {
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual object DownloadsPlatformDownloader {
+    // A running task's bytes live only in its resume data, which carries the task's cellular rule.
+    // So a transfer started under Wi-Fi-only stays Wi-Fi-only until it finishes, even after mobile
+    // data is allowed; restarting it under the new rule would discard its progress.
+    actual val restartKeepsProgress: Boolean
+        get() = legacyDownloadsEnabled()
+
     actual fun start(
         request: DownloadPlatformRequest,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
         onSuccess: (localFileUri: String, totalBytes: Long?) -> Unit,
         onFailure: (message: String) -> Unit,
         onPaused: () -> Unit,
+        onQueued: () -> Unit,
     ): DownloadsTaskHandle {
         if (AutomationTestMode.isActive && !AutomationStubs.isLocalClip(request.sourceUrl)) {
             AutomationStubs.noteBlockedNetwork()
@@ -175,6 +198,10 @@ internal actual object DownloadsPlatformDownloader {
         }
         return kept
     }
+
+    actual fun pauseRestoredItem(item: DownloadItem) = Unit
+
+    actual fun clearUnfinishedTransfers() = Unit
 
     actual fun removeFile(localFileUri: String?): Boolean {
         if (localFileUri.isNullOrBlank()) return false
@@ -372,6 +399,8 @@ private class ActiveDownload(
     val request: DownloadPlatformRequest,
     val taskIdentifier: ULong,
     var callbacks: DownloadCallbacks?,
+    /** The cellular rule this transfer runs under; resume data keeps it. */
+    val allowsCellular: Boolean,
     val resumedFromData: Boolean = false,
     var retriedWithoutRange: Boolean = false,
     var deliberatelyCancelled: Boolean = false,
@@ -760,8 +789,9 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
         notBeforeSeconds: Long = 0L,
     ): Boolean {
         if (rangeStart == null) {
-            val resumeData = takeResumeData(request.destinationFileName)
-            if (resumeData != null) {
+            val resumed = takeResumeData(request.destinationFileName)
+            if (resumed != null) {
+                val (resumeData, allowsCellular) = resumed
                 val task = ensureSessionCreated().downloadTaskWithResumeData(resumeData)
                 task.priority = transferTaskPriority(lowPriorityTransfers)
                 task.taskDescription = downloadId
@@ -771,6 +801,7 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
                     request = request,
                     taskIdentifier = task.taskIdentifier,
                     callbacks = callbacks,
+                    allowsCellular = allowsCellular,
                     resumedFromData = true,
                 )
                 tasksByDownloadId[downloadId] = task
@@ -783,7 +814,7 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
                 return true
             }
         } else {
-            removePathIfExists(resumeDataPath(request.destinationFileName))
+            removeResumeData(request.destinationFileName)
         }
 
         val base = resolveDownloadsBaseDirectory()
@@ -803,6 +834,7 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
                 request = request,
                 taskIdentifier = task.taskIdentifier,
                 callbacks = callbacks,
+                allowsCellular = nativeRequest.allowsCellularAccess,
             )
             tasksByDownloadId[downloadId] = task
             callbacks?.onProgress?.invoke(resumeFromBytes, null)
@@ -1163,7 +1195,7 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
             return
         }
         (didCompleteWithError.userInfo[NSURLSessionDownloadTaskResumeData] as? NSData)?.let { data ->
-            writeResumeData(active.request.destinationFileName, data)
+            writeResumeData(active.request.destinationFileName, data, active.allowsCellular)
         }
         IosDownloadRetries.forget(downloadId)
         finishWithFailure(downloadId, didCompleteWithError.localizedDescription)
@@ -1316,6 +1348,7 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
         if (rangeStart != null && rangeStart > 0L) {
             nativeRequest.setValue("bytes=$rangeStart-", forHTTPHeaderField = "Range")
         }
+        nativeRequest.setAllowsCellularAccess(mobileDataAllowed())
         return nativeRequest
     }
 }
@@ -1323,8 +1356,35 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
 @OptIn(ExperimentalForeignApi::class)
 private fun appendFile(fromPath: String, toPath: String, append: Boolean): Boolean {
     if (!append) {
-        return NSFileManager.defaultManager.moveItemAtPath(fromPath, toPath, null)
+        return moveOrCopy(fromPath, toPath)
     }
+    return copyByAppending(fromPath, toPath)
+}
+
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+private fun moveOrCopy(fromPath: String, toPath: String): Boolean {
+    val manager = NSFileManager.defaultManager
+    val moveError = memScoped {
+        val error = alloc<ObjCObjectVar<NSError?>>()
+        if (manager.moveItemAtPath(fromPath, toPath, error.ptr)) return true
+        error.value
+    }
+    InAppLogger.warn(
+        "Downloads/iOS",
+        "move failed from=$fromPath to=$toPath domain=${moveError?.domain} code=${moveError?.code} ${moveError?.localizedDescription}",
+    )
+    val copyError = memScoped {
+        val error = alloc<ObjCObjectVar<NSError?>>()
+        if (manager.copyItemAtPath(fromPath, toPath, error.ptr)) {
+            manager.removeItemAtPath(fromPath, null)
+            return true
+        }
+        error.value
+    }
+    InAppLogger.warn(
+        "Downloads/iOS",
+        "copy failed from=$fromPath to=$toPath domain=${copyError?.domain} code=${copyError?.code} ${copyError?.localizedDescription}",
+    )
     return copyByAppending(fromPath, toPath)
 }
 
@@ -1369,7 +1429,23 @@ internal fun downloadsDirectoryPath(): String {
         attributes = null,
         error = null,
     )
+    excludeFromBackupOnce(path)
     return path
+}
+
+private var downloadsExcludedFromBackup = false
+
+/**
+ * Downloads can be many GB and can be downloaded again, so they must not be part of iCloud or
+ * computer backups. The flag is set on the folder and covers everything inside it, files that
+ * were downloaded before this change included.
+ */
+@OptIn(ExperimentalForeignApi::class)
+private fun excludeFromBackupOnce(path: String) {
+    if (downloadsExcludedFromBackup) return
+    val excluded = NSURL.fileURLWithPath(path)
+        .setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)
+    if (excluded) downloadsExcludedFromBackup = true
 }
 
 @OptIn(ExperimentalForeignApi::class)
@@ -1430,8 +1506,10 @@ private fun resumeDataDirectoryPath(): String {
     return path
 }
 
-private fun resumeDataPath(fileName: String): String =
-    "${resumeDataDirectoryPath()}/$fileName.resumedata"
+private fun mobileDataAllowed(): Boolean {
+    DownloadsSettingsRepository.ensureLoaded()
+    return DownloadsSettingsRepository.allowMobileDataDownloads.value
+}
 
 internal const val DISCARD_TASK_DESCRIPTION = "nuvio-discard"
 
@@ -1464,11 +1542,347 @@ private fun writeResumeData(fileName: String, data: NSData) {
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun takeResumeData(fileName: String): NSData? {
-    val path = resumeDataPath(fileName)
-    val data = NSData.dataWithContentsOfFile(path)
-    removePathIfExists(path)
-    return data?.takeIf { it.length > 0uL }
+private fun writeResumeData(fileName: String, data: NSData, cellular: Boolean) {
+    removeResumeData(fileName)
+    data.writeToFile(resumeDataPath(fileName, cellular), atomically = true)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun takeResumeData(fileName: String): Pair<NSData, Boolean>? {
+    val candidates = if (mobileDataAllowed()) listOf(true, false) else listOf(false)
+    val taken = candidates.firstNotNullOfOrNull { cellular ->
+        NSData.dataWithContentsOfFile(resumeDataPath(fileName, cellular))
+            ?.takeIf { it.length > 0uL }
+            ?.let { it to cellular }
+    }
+    removeResumeData(fileName)
+    return taken
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun startLegacyDownload(
+    request: DownloadPlatformRequest,
+    onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
+    onSuccess: (localFileUri: String, totalBytes: Long?) -> Unit,
+    onFailure: (message: String) -> Unit,
+): DownloadsTaskHandle {
+    val job = SupervisorJob()
+    val scope = CoroutineScope(job + Dispatchers.Default)
+    val handle = LegacyDownloadsTaskHandle(request.item.id, job)
+
+    scope.launch {
+        val base = resolveDownloadsBaseDirectory()
+        val scopedStarted = base.scopedUrl?.startAccessingSecurityScopedResource() ?: false
+        val destinationPath = "${base.path}/${request.destinationFileName}"
+        val tempPath = "$destinationPath.part"
+
+        try {
+            IosBackgroundDownloadCoordinator.discardResumeData(request.destinationFileName)
+            var resumeFromBytes = fileSizeOrNull(tempPath)?.coerceAtLeast(0L) ?: 0L
+            var attemptedRangeRequest = resumeFromBytes > 0L
+            var result = performLegacyDownloadRequest(
+                request = request,
+                rangeStart = if (attemptedRangeRequest) resumeFromBytes else null,
+                resumeFromBytes = resumeFromBytes,
+                tempPath = tempPath,
+                handle = handle,
+                onProgress = onProgress,
+            )
+
+            if (attemptedRangeRequest && result.statusCode == 416) {
+                removePathIfExists(tempPath)
+                resumeFromBytes = 0L
+                attemptedRangeRequest = false
+                result = performLegacyDownloadRequest(
+                    request = request,
+                    rangeStart = null,
+                    resumeFromBytes = 0L,
+                    tempPath = tempPath,
+                    handle = handle,
+                    onProgress = onProgress,
+                )
+            }
+
+            if (result.statusCode !in 200..299) {
+                error(getString(Res.string.network_request_failed_http, result.statusCode))
+            }
+
+            val isPartialResume = attemptedRangeRequest && result.statusCode == 206 && resumeFromBytes > 0L
+            val totalBytes = resolveTotalBytes(
+                startingBytes = if (isPartialResume) resumeFromBytes else 0L,
+                isPartialResume = isPartialResume,
+                contentRangeHeader = result.contentRange,
+                contentLength = result.contentLength,
+            )
+
+            removePathIfExists(destinationPath)
+            if (!moveOrCopy(tempPath, destinationPath)) {
+                error(getString(Res.string.downloads_error_finalize_file_failed))
+            }
+
+            val localFileUri = NSURL.fileURLWithPath(destinationPath).absoluteString ?: "file://$destinationPath"
+            onSuccess(localFileUri, totalBytes ?: fileSizeOrNull(destinationPath))
+        } catch (_: CancellationException) {
+            handle.cancelNativeTask()
+        } catch (error: Throwable) {
+            InAppLogger.warn("Downloads/iOS", "legacy download failed: ${error.message}")
+            onFailure(error.message ?: getString(Res.string.download_failed))
+        } finally {
+            if (scopedStarted) base.scopedUrl?.stopAccessingSecurityScopedResource()
+        }
+    }
+
+    return handle
+}
+
+private class LegacyDownloadsTaskHandle(
+    private val downloadId: String,
+    private val job: Job,
+) : DownloadsTaskHandle {
+    private var task: NSURLSessionTask? = null
+    private var session: NSURLSession? = null
+
+    fun attach(task: NSURLSessionTask, session: NSURLSession) {
+        this.task = task
+        this.session = session
+    }
+
+    override fun cancel() {
+        cancelDownloadSubtitles(downloadId)
+        cancelNativeTask()
+        job.cancel()
+    }
+
+    fun cancelNativeTask() {
+        task?.cancel()
+        session?.invalidateAndCancel()
+        task = null
+        session = null
+    }
+}
+
+private data class LegacyDownloadResult(
+    val statusCode: Int,
+    val contentRange: String?,
+    val contentLength: Long?,
+)
+
+@OptIn(ExperimentalForeignApi::class)
+private class LegacyDownloadDelegate(
+    private val attemptedRangeRequest: Boolean,
+    private val resumeFromBytes: Long,
+    private val tempPath: String,
+    private val onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
+) : NSObject(), NSURLSessionDataDelegateProtocol {
+    private val completion = CompletableDeferred<LegacyDownloadResult>()
+    private var result: LegacyDownloadResult? = null
+    private var fileError: Throwable? = null
+    private var outputFile: CPointer<FILE>? = null
+    private var startingBytesForResponse = 0L
+    private var bytesWrittenForResponse = 0L
+    private var totalBytesForResponse: Long? = null
+    private var lastProgressBytes = -1L
+    private var lastProgressTimestampSeconds = 0.0
+
+    suspend fun awaitCompletion(): LegacyDownloadResult = completion.await()
+
+    override fun URLSession(
+        session: NSURLSession,
+        dataTask: NSURLSessionDataTask,
+        didReceiveResponse: NSURLResponse,
+        completionHandler: (Long) -> Unit,
+    ) {
+        val nextResult = didReceiveResponse.toLegacyDownloadResult()
+        result = nextResult
+
+        if (nextResult.statusCode in 200..299) {
+            val isPartialResume = attemptedRangeRequest && nextResult.statusCode == 206 && resumeFromBytes > 0L
+            startingBytesForResponse = if (isPartialResume) resumeFromBytes else 0L
+            bytesWrittenForResponse = 0L
+            totalBytesForResponse = resolveTotalBytes(
+                startingBytes = startingBytesForResponse,
+                isPartialResume = isPartialResume,
+                contentRangeHeader = nextResult.contentRange,
+                contentLength = nextResult.contentLength,
+            )
+
+            outputFile = fopen(tempPath, if (isPartialResume) "ab" else "wb") ?: run {
+                fileError = IllegalStateException(runBlocking { getString(Res.string.downloads_error_open_partial_file_failed) })
+                null
+            }
+
+            reportProgress(startingBytesForResponse, totalBytesForResponse)
+        }
+
+        completionHandler(1L)
+    }
+
+    override fun URLSession(
+        session: NSURLSession,
+        dataTask: NSURLSessionDataTask,
+        didReceiveData: NSData,
+    ) {
+        if (fileError != null) return
+
+        val file = outputFile ?: run {
+            fileError = IllegalStateException(runBlocking { getString(Res.string.downloads_error_partial_file_not_open) })
+            return
+        }
+
+        val bytesToWrite = didReceiveData.length.toLong()
+        val wrote = fwrite(
+            didReceiveData.bytes,
+            1.convert(),
+            bytesToWrite.convert(),
+            file,
+        ).toLong()
+        if (wrote != bytesToWrite) {
+            fileError = IllegalStateException(runBlocking { getString(Res.string.downloads_error_write_partial_file_failed) })
+            return
+        }
+        fflush(file)
+
+        bytesWrittenForResponse += bytesToWrite
+        reportProgress(
+            downloadedBytes = startingBytesForResponse + bytesWrittenForResponse,
+            totalBytes = totalBytesForResponse,
+        )
+    }
+
+    override fun URLSession(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+        didCompleteWithError: NSError?,
+    ) {
+        closeOutputFile()
+
+        if (didCompleteWithError != null) {
+            completion.completeExceptionally(IllegalStateException(didCompleteWithError.localizedDescription))
+            return
+        }
+
+        val error = fileError
+        if (error != null) {
+            completion.completeExceptionally(error)
+            return
+        }
+
+        completion.complete(result ?: task.response.toLegacyDownloadResult())
+    }
+
+    private fun closeOutputFile() {
+        outputFile?.let { file ->
+            fflush(file)
+            fclose(file)
+        }
+        outputFile = null
+    }
+
+    private fun reportProgress(downloadedBytes: Long, totalBytes: Long?) {
+        val normalizedDownloadedBytes = downloadedBytes.coerceAtLeast(0L)
+        val now = NSDate().timeIntervalSince1970
+        val byteDelta = normalizedDownloadedBytes - lastProgressBytes
+        val timeDelta = now - lastProgressTimestampSeconds
+        val reachedEnd = totalBytes != null && normalizedDownloadedBytes >= totalBytes
+
+        if (
+            lastProgressBytes >= 0L &&
+            !reachedEnd &&
+            byteDelta < PROGRESS_MIN_BYTE_DELTA &&
+            timeDelta < PROGRESS_MIN_INTERVAL_SECONDS
+        ) {
+            return
+        }
+
+        lastProgressBytes = normalizedDownloadedBytes
+        lastProgressTimestampSeconds = now
+        onProgress(normalizedDownloadedBytes, totalBytes)
+    }
+}
+
+private fun NSURLResponse?.toLegacyDownloadResult(): LegacyDownloadResult {
+    val httpResponse = this as? NSHTTPURLResponse
+    return LegacyDownloadResult(
+        statusCode = httpResponse?.statusCode?.toInt() ?: 200,
+        contentRange = httpResponse?.valueForHTTPHeaderField("Content-Range"),
+        contentLength = httpResponse
+            ?.valueForHTTPHeaderField("Content-Length")
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L },
+    )
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private suspend fun performLegacyDownloadRequest(
+    request: DownloadPlatformRequest,
+    rangeStart: Long?,
+    resumeFromBytes: Long,
+    tempPath: String,
+    handle: LegacyDownloadsTaskHandle,
+    onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
+): LegacyDownloadResult {
+    val nativeRequest = NSMutableURLRequest(
+        uRL = NSURL(string = request.sourceUrl),
+        cachePolicy = NSURLRequestReloadIgnoringLocalCacheData,
+        timeoutInterval = LEGACY_DOWNLOAD_REQUEST_TIMEOUT_SECONDS,
+    )
+    nativeRequest.setHTTPMethod("GET")
+    nativeRequest.setAllowsCellularAccess(mobileDataAllowed())
+    request.sourceHeaders.forEach { (key, value) ->
+        nativeRequest.setValue(value, forHTTPHeaderField = key)
+    }
+    if (rangeStart != null && rangeStart > 0L) {
+        nativeRequest.setValue("bytes=$rangeStart-", forHTTPHeaderField = "Range")
+    }
+
+    val delegate = LegacyDownloadDelegate(
+        attemptedRangeRequest = rangeStart != null && rangeStart > 0L,
+        resumeFromBytes = resumeFromBytes,
+        tempPath = tempPath,
+        onProgress = onProgress,
+    )
+    val configuration = NSURLSessionConfiguration.defaultSessionConfiguration().apply {
+        timeoutIntervalForRequest = LEGACY_DOWNLOAD_REQUEST_TIMEOUT_SECONDS
+        timeoutIntervalForResource = DOWNLOAD_RESOURCE_TIMEOUT_SECONDS
+        waitsForConnectivity = true
+    }
+    val session = NSURLSession.sessionWithConfiguration(
+        configuration = configuration,
+        delegate = delegate,
+        delegateQueue = NSOperationQueue().apply { maxConcurrentOperationCount = 1 },
+    )
+    val task = session.dataTaskWithRequest(nativeRequest)
+
+    handle.attach(task, session)
+    onProgress(resumeFromBytes.coerceAtLeast(0L), null)
+    task.resume()
+
+    return try {
+        delegate.awaitCompletion()
+    } finally {
+        session.finishTasksAndInvalidate()
+    }
+}
+
+private fun resolveTotalBytes(
+    startingBytes: Long,
+    isPartialResume: Boolean,
+    contentRangeHeader: String?,
+    contentLength: Long?,
+): Long? {
+    parseContentRangeTotal(contentRangeHeader)?.let { return it }
+    val normalizedLength = contentLength?.takeIf { it > 0L } ?: return null
+    return if (isPartialResume && startingBytes > 0L) startingBytes + normalizedLength else normalizedLength
+}
+
+private fun parseContentRangeTotal(headerValue: String?): Long? {
+    val value = headerValue?.trim().orEmpty()
+    if (value.isBlank()) return null
+    val slashIndex = value.lastIndexOf('/')
+    if (slashIndex == -1 || slashIndex == value.lastIndex) return null
+    val totalPart = value.substring(slashIndex + 1).trim()
+    if (totalPart == "*") return null
+    return totalPart.toLongOrNull()?.takeIf { it > 0L }
 }
 
 /**

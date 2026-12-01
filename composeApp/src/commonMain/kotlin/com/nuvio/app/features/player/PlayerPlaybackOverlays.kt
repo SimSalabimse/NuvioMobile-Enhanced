@@ -3,10 +3,17 @@ package com.nuvio.app.features.player
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -82,6 +89,17 @@ internal fun BoxScope.PlayerPlaybackOverlays(
     httpRebufferHeadline: String? = null,
     httpRebufferDetail: String? = null,
 ) {
+    var skipHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val anchorBottom = with(density) { PlayerEndTimeAnchor.topFromBottomPx.toDp() }
+    val anchorEnd = with(density) { PlayerEndTimeAnchor.endFromRightPx.toDp() }
+    val stackEnd = if (anchorEnd > 0.dp) anchorEnd else sliderEdgePadding
+    val stackBottom = (if (anchorBottom > 0.dp) anchorBottom else overlayBottomPadding) + 8.dp
+    val cardBottom = if (skipHeightPx > 0) {
+        stackBottom + with(density) { skipHeightPx.toDp() } + 8.dp
+    } else {
+        stackBottom
+    }
     AnimatedVisibility(
         visible = playerControlsLocked && lockedOverlayVisible,
         enter = fadeIn(),
@@ -187,7 +205,7 @@ internal fun BoxScope.PlayerPlaybackOverlays(
             onDismiss = onDismissNextEpisode,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = sliderEdgePadding, bottom = overlayBottomPadding),
+                .padding(end = stackEnd, bottom = cardBottom),
         )
     }
 
@@ -201,8 +219,28 @@ internal fun BoxScope.PlayerPlaybackOverlays(
             onDismiss = onDismissMovieRecommendations,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = sliderEdgePadding, bottom = overlayBottomPadding),
+                .padding(end = stackEnd, bottom = cardBottom),
         )
+    }
+
+    if (!playerControlsLocked) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = stackEnd, bottom = stackBottom)
+                .onSizeChanged { skipHeightPx = it.height },
+        ) {
+            SkipIntroButton(
+                interval = if (!initialLoadCompleted || pausedOverlayVisible) null else activeSkipInterval,
+                skipsToPostCredits = skipsToPostCredits,
+                dismissed = skipIntervalDismissed,
+                controlsVisible = controlsVisible,
+                onSkip = {
+                    activeSkipInterval?.let(onSkipInterval)
+                },
+                onDismiss = onDismissSkipInterval,
+            )
+        }
     }
 
     if (errorMessage != null) {

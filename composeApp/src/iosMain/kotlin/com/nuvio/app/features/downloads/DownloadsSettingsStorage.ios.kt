@@ -99,4 +99,14 @@ actual object DownloadsSettingsStorage {
         if (value == null) defaults.removeObjectForKey(stored)
         else defaults.setDouble(value, forKey = stored)
     }
+
+    actual fun loadInt(key: String): Int? {
+        val stored = scoped(key)
+        val defaults = NSUserDefaults.standardUserDefaults
+        return if (defaults.objectForKey(stored) != null) defaults.integerForKey(stored).toInt() else null
+    }
+
+    actual fun saveInt(key: String, value: Int) {
+        NSUserDefaults.standardUserDefaults.setInteger(value.toLong(), forKey = scoped(key))
+    }
 }

@@ -18,6 +18,10 @@ import com.nuvio.app.core.perf.PosterOfflineImageFetcher
 import com.nuvio.app.core.perf.addPerformanceInterceptors
 import com.nuvio.app.core.perf.performanceImageHttpClient
 import com.nuvio.app.core.poster.CustomPosterFallbackInterceptor
+import com.nuvio.app.features.servers.plex.PlexArtworkInterceptor
+import com.nuvio.app.features.servers.silo.SiloArtworkInterceptor
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 
 /**
  * Custom Application class that implements [SingletonImageLoader.Factory] to guarantee
@@ -43,6 +47,8 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
                 add(PosterOfflineImageFetcher.Factory())
                 add(CustomPosterFallbackInterceptor())
                 addPerformanceInterceptors()
+                add(PlexArtworkInterceptor())
+                add(SiloArtworkInterceptor())
                 add(SvgDecoder.Factory())
                 add(
                     KtorNetworkFetcherFactory(

@@ -39,7 +39,7 @@ internal object PlatformDownloadTransfers : DownloadTransfers {
         if (com.nuvio.app.core.automation.AutomationStubs.isLocalClip(request.sourceUrl)) {
             return writeAutomationDownload(request, onProgress, onSuccess)
         }
-        return DownloadsPlatformDownloader.start(request, onProgress, onSuccess, onFailure, onPaused)
+        return DownloadsPlatformDownloader.start(request, onProgress, onSuccess, onFailure, onPaused, onQueued = {})
     }
 
     override fun pauseRunningTransfer(item: DownloadItem) = DownloadsPlatformDownloader.pauseRunningTransfer(item)
@@ -60,15 +60,23 @@ private fun writeAutomationDownload(
 }
 
 internal expect object DownloadsPlatformDownloader {
+    /** Whether cancelling and restarting a running transfer keeps its downloaded bytes. */
+    val restartKeepsProgress: Boolean
+
     fun start(
         request: DownloadPlatformRequest,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
         onSuccess: (localFileUri: String, totalBytes: Long?) -> Unit,
         onFailure: (message: String) -> Unit,
         onPaused: () -> Unit,
+        onQueued: () -> Unit,
     ): DownloadsTaskHandle
 
     fun restoreItem(item: DownloadItem): DownloadItem
+
+    fun pauseRestoredItem(item: DownloadItem)
+
+    fun clearUnfinishedTransfers()
 
     fun removeFile(localFileUri: String?): Boolean
 

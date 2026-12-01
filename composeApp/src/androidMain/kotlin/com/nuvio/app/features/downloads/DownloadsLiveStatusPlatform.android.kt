@@ -200,6 +200,7 @@ internal actual object DownloadsLiveStatusPlatform {
             DownloadStatus.Queued -> runBlocking { getString(Res.string.downloads_status_queued) }
             DownloadStatus.Failed -> item.errorMessage?.takeIf { it.isNotBlank() } ?: runBlocking { getString(Res.string.downloads_live_failed) }
             DownloadStatus.Completed -> runBlocking { getString(Res.string.downloads_live_completed) }
+            DownloadStatus.Queued -> runBlocking { getString(Res.string.downloads_status_queued) }
         }
     }
 

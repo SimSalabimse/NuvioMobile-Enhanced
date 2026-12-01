@@ -17,4 +17,9 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
     ): IndexedEmbeddedTimeline? = null
+
+    actual fun isMatroskaAssCodec(codecId: String?): Boolean {
+        val id = codecId?.trim()?.uppercase() ?: return false
+        return id == "S_TEXT/ASS" || id == "S_TEXT/SSA" || id == "S_ASS" || id == "S_SSA"
+    }
 }

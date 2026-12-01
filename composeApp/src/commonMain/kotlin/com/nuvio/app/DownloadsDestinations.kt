@@ -14,6 +14,9 @@ import com.nuvio.app.navigation.DownloadsRoute
 import com.nuvio.app.navigation.DownloadsSettingsRoute
 import com.nuvio.app.navigation.DownloadsStorageRoute
 import com.nuvio.app.navigation.NuvioNavigator
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun DownloadsDestination(
