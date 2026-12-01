@@ -18,6 +18,8 @@ internal expect object EmbeddedSubtitleTimelineLoader {
         sourceUrl: String,
         sourceHeaders: Map<String, String> = emptyMap(),
     ): IndexedEmbeddedTimeline?
+
+    fun isMatroskaAssCodec(codecId: String?): Boolean
 }
 
 internal data class IndexedEmbeddedTimeline(

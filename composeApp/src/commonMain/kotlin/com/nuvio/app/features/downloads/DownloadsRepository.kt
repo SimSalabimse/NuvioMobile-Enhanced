@@ -1,5 +1,8 @@
 package com.nuvio.app.features.downloads
 
+import com.nuvio.app.features.details.MetaDetails
+import com.nuvio.app.core.sync.AppForegroundMonitor
+import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.features.player.SubtitleRequestExtras
 import com.nuvio.app.features.player.addonSubtitleRequests
 import com.nuvio.app.features.streams.StreamItem
@@ -14,11 +17,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 
@@ -42,11 +50,13 @@ object DownloadsRepository {
     )
     private var thermalObserverStarted = false
     private var hasLoaded = false
+    private var isObservingInputs = false
     private var nextDownloadOrdinal = 0L
     private val linkRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val linkRefreshAttempts = mutableMapOf<String, Int>()
     private val linkRefreshBytes = mutableMapOf<String, Long>()
     private val linkRefreshHandles = mutableMapOf<String, DownloadsTaskHandle>()
+    private val lastProgressPersistAt = mutableMapOf<String, Long>()
 
     private var fixtureItems: List<DownloadItem>? = null
 
@@ -64,6 +74,37 @@ object DownloadsRepository {
         ensureThermalObserver()
         if (hasLoaded) return
         loadFromDisk()
+        observeInputs()
+    }
+
+    /** Restarts queued downloads when limits or network transport allow them again. */
+    private fun observeInputs() {
+        if (isObservingInputs) return
+        isObservingInputs = true
+        var lastAllowMobile: Boolean? = null
+        combine(DownloadsSettingsRepository.concurrencyLimits, DownloadsSettingsRepository.allowMobileDataDownloads, DownloadNetworkGuard.transportState) { limits, allowMobile, _ ->
+            Triple(limits, allowMobile, isDownloadNetworkAllowed())
+        }
+            .distinctUntilChanged()
+            .onEach { (_, allowMobile, networkAllowed) ->
+                if (!hasLoaded) return@onEach
+                // Running transfers keep the network rule they started with, so restart them when it
+                // changes. Where a restart loses progress (iOS), only do so when the rule gets stricter.
+                val ruleChanged = lastAllowMobile != null && lastAllowMobile != allowMobile
+                val becameWifiOnly = lastAllowMobile == true && !allowMobile
+                lastAllowMobile = allowMobile
+                if (!networkAllowed || becameWifiOnly || (ruleChanged && DownloadsPlatformDownloader.restartKeepsProgress)) {
+                    val runningIds = _uiState.value.items
+                        .filter { it.status == DownloadStatus.Downloading }
+                        .mapTo(mutableSetOf()) { it.id }
+                    setStatus(runningIds, DownloadStatus.Queued)
+                }
+                advanceDownloadQueue()
+            }
+            .launchIn(linkRefreshScope)
+        AppForegroundMonitor.events()
+            .onEach { visibility -> if (visibility == AppVisibility.Foreground && hasLoaded) advanceDownloadQueue() }
+            .launchIn(linkRefreshScope)
     }
 
     fun onProfileChanged() {
@@ -92,8 +133,14 @@ object DownloadsRepository {
         persistGate.reset()
         hasLoaded = false
         _hasUnseenCompleted.value = false
+        OfflineMetadataRepository.clear()
         _uiState.value = DownloadsUiState()
         notifyLiveStatusPlatform()
+    }
+
+    fun getOfflineMetadata(showId: String): StoredOfflineMeta? {
+        ensureLoaded()
+        return OfflineMetadataRepository[showId]
     }
 
     fun findPlayableDownloadByVideoId(videoId: String?): DownloadItem? {
@@ -362,34 +409,121 @@ object DownloadsRepository {
         return committed.result
     }
 
-    fun pauseDownload(downloadId: String) {
-        ensureLoaded()
-        val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
-        if (item.status != DownloadStatus.Downloading) return
-
-        activeHandles.remove(downloadId)?.cancel()
-        mutateItem(downloadId) { current ->
-            current.copy(
-                status = DownloadStatus.Paused,
-                updatedAtEpochMs = DownloadsClock.nowEpochMs(),
-                errorMessage = null,
+    private fun updateOfflineMetadata(
+        meta: MetaDetails?, parentMetaId: String, parentMetaType: String, title: String,
+        logo: String?, poster: String?, background: String?, videoId: String, episodeTitle: String?,
+        episodeThumbnail: String?, episodeOverview: String?, seasonNumber: Int?, episodeNumber: Int?,
+    ) {
+        if (meta != null) {
+            OfflineMetadataRepository.merge(meta)
+        } else {
+            OfflineMetadataRepository.recordBasic(
+                showId = parentMetaId, type = parentMetaType, title = title, logo = logo,
+                poster = poster, background = background,
+                episode = if (seasonNumber != null && episodeNumber != null) StoredDownloadedVideoMeta(
+                    id = videoId, title = episodeTitle.orEmpty(), thumbnail = episodeThumbnail,
+                    season = seasonNumber, episode = episodeNumber, overview = episodeOverview,
+                ) else null,
             )
         }
-        val paused = _uiState.value.items.firstOrNull { it.id == downloadId } ?: item
-        DownloadsPlatformDownloader.updatePartialTarget(
-            downloadId = downloadId,
-            fileName = paused.fileName,
-            totalBytes = paused.totalBytes,
-            downloadRunning = false,
-        )
+    }
+
+    private fun replaceExistingDownload(logicalKey: String): DownloadItem? {
+        val existing = _uiState.value.items.firstOrNull { it.logicalContentKey == logicalKey } ?: return null
+        dropHandle(existing.id)?.cancel()
+        DownloadsPlatformDownloader.removeFile(playableLocalFileUri(existing) ?: existing.localFileUri)
+        DownloadsPlatformDownloader.removePartialFile(existing.fileName)
+        return existing
+    }
+
+    /** Starts queued downloads until the concurrency limits or network policy stop it. */
+    fun advanceDownloadQueue() {
+        ensureLoaded()
+        val policy = DownloadQueuePolicy.current()
+        val items = _uiState.value.items.toMutableList()
+        val started = mutableListOf<DownloadItem>()
+        while (true) {
+            val next = policy.nextToStart(items) ?: break
+            val replacement = next.copy(status = DownloadStatus.Downloading, updatedAtEpochMs = DownloadsClock.nowEpochMs(), errorMessage = null)
+            val index = items.indexOfFirst { it.id == next.id }
+            if (index < 0) break
+            items[index] = replacement
+            started += replacement
+        }
+        if (started.isNotEmpty()) {
+            publish(items)
+            persist()
+            started.forEach(::startDownload)
+        }
+    }
+
+    fun pauseDownload(downloadId: String) {
+        pauseDownloads(listOf(downloadId))
     }
 
     fun pauseActiveDownloads() {
+        pauseActiveDownloadsMatching { true }
+    }
+
+    /** Pauses the download if it is running or queued; otherwise resumes or retries it. */
+    fun togglePause(downloadId: String) {
+        ensureLoaded()
+        val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+        if (item.isActive) pauseDownload(downloadId) else resumeDownload(downloadId)
+    }
+
+    /** Pauses every active episode of [showId], or resumes them all when none is active. */
+    fun toggleShowPause(showId: String) {
+        val isAnyActive = _uiState.value.items.any { it.parentMetaId == showId && it.isActive }
+        if (isAnyActive) pauseActiveDownloadsMatching { it.parentMetaId == showId } else resumeOrRetrySeriesDownloads(showId)
+    }
+
+    /** Pauses every matching active item in one update before advancing the queue. */
+    private fun pauseActiveDownloadsMatching(predicate: (DownloadItem) -> Boolean) {
+        ensureLoaded()
+        val current = _uiState.value.items
+        val targets = current.filter { it.isActive && predicate(it) }
+        if (targets.isEmpty()) return
+        val ids = targets.mapTo(mutableSetOf()) { it.id }
+        setStatus(ids, DownloadStatus.Paused)
+        advanceDownloadQueue()
+    }
+
+    private fun setStatus(ids: Set<String>, status: DownloadStatus) {
+        if (ids.isEmpty()) return
+        val current = _uiState.value.items
+        ids.forEach { dropHandle(it)?.cancel() }
+        val now = DownloadsClock.nowEpochMs()
+        publish(current.map { item ->
+            if (item.id in ids) item.copy(status = status, updatedAtEpochMs = now, errorMessage = null) else item
+        })
+        persist()
+    }
+
+    /** Resumes paused episodes of [seriesId] and retries its failed ones. */
+    private fun resumeOrRetrySeriesDownloads(seriesId: String) {
         ensureLoaded()
         _uiState.value.items
-            .filter { it.status == DownloadStatus.Downloading }
+            .filter { it.parentMetaId == seriesId && it.isResumable }
             .map { it.id }
-            .forEach(::pauseDownload)
+            .let(::resumeDownloads)
+    }
+
+    /** Resumes every paused download and retries every failed one. */
+    fun resumeOrRetryAllDownloads() {
+        ensureLoaded()
+        _uiState.value.items
+            .filter { it.isResumable }
+            .map { it.id }
+            .let(::resumeDownloads)
+    }
+
+    fun resumePausedDownloads() {
+        ensureLoaded()
+        _uiState.value.items
+            .filter { it.status == DownloadStatus.Paused }
+            .map { it.id }
+            .forEach(::resumeDownload)
     }
 
     fun resumeDownload(downloadId: String) {
@@ -928,15 +1062,20 @@ object DownloadsRepository {
         startQueue.clear()
         val payload = DownloadsStorage.loadPayload().orEmpty().trim()
         if (payload.isEmpty()) {
+            OfflineMetadataRepository.ensureLoaded()
             _uiState.value = DownloadsUiState()
+            OfflineMetadataRepository.setDownloads(emptyList())
             notifyLiveStatusPlatform()
             FinishedDownloadDeletion.resumeAfterLaunch()
             AnalysisTempDownloads.sweep()
             return
         }
 
+        val decoded = DownloadsCodec.decodePayload(payload)
+        OfflineMetadataRepository.migrateLegacy(decoded.showMetadata)
+
         var shouldPersistNormalized = false
-        val normalized = DownloadsCodec.decodeItems(payload)
+        val normalized = decoded.items
             .map { item ->
                 val statusNormalized = DownloadsPlatformDownloader.restoreItem(item)
 
@@ -948,7 +1087,26 @@ object DownloadsRepository {
                 earlyPlayNormalized
             }
 
-        _uiState.value = DownloadsUiState(normalized)
+        val restorePolicy = DownloadQueuePolicy.current()
+        val keptDownloading = mutableListOf<DownloadItem>()
+
+        val queuedNormalized = normalized.map { item ->
+            if (item.status == DownloadStatus.Downloading) {
+                if (restorePolicy.canStart(item.showKey, keptDownloading)) {
+                    keptDownloading += item
+                    item
+                } else {
+                    shouldPersistNormalized = true
+                    DownloadsPlatformDownloader.pauseRestoredItem(item)
+                    item.copy(status = DownloadStatus.Queued)
+                }
+            } else {
+                item
+            }
+        }
+
+        _uiState.value = DownloadsUiState(queuedNormalized)
+        OfflineMetadataRepository.setDownloads(queuedNormalized)
         notifyLiveStatusPlatform()
         if (shouldPersistNormalized) {
             persistStatus()
@@ -1060,23 +1218,21 @@ object DownloadsRepository {
                 com.nuvio.app.features.offline.OfflineArtwork.cache(item)
                 StorageAutopilot.run()
             },
-            onFailure = onFailure@{ message ->
-                if (staleAttempt()) return@onFailure
-                DownloadLinkFailure.decode(message)?.let { status ->
-                    handleLinkRejected(item.id, status)
-                    return@onFailure
-                }
-                activeHandles.remove(item.id)
-                mutateItem(item.id) { current ->
-                    if (current.status != DownloadStatus.Downloading) {
-                        current
-                    } else {
-                        current.copy(
-                            status = DownloadStatus.Failed,
-                            errorMessage = message.ifBlank { runBlocking { getString(Res.string.download_failed) } },
-                            updatedAtEpochMs = DownloadsClock.nowEpochMs(),
-                        )
+            onFailure = { message ->
+                linkRefreshScope.launch {
+                    dropHandle(item.id)
+                    mutateItem(item.id) { current ->
+                        if (current.status != DownloadStatus.Downloading) {
+                            current
+                        } else {
+                            current.copy(
+                                status = DownloadStatus.Failed,
+                                errorMessage = message.ifBlank { runBlocking { getString(Res.string.download_failed) } },
+                                updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                            )
+                        }
                     }
+                    advanceDownloadQueue()
                 }
                 DownloadsPlatformDownloader.updatePartialTarget(
                     downloadId = item.id,
@@ -1138,6 +1294,20 @@ object DownloadsRepository {
         if (statusChanged) refreshHeldForPlayback()
     }
 
+    /** Forgets a transfer's handle and its progress-save timestamp. */
+    private fun dropHandle(downloadId: String): DownloadsTaskHandle? {
+        lastProgressPersistAt.remove(downloadId)
+        return activeHandles.remove(downloadId)
+    }
+
+    private fun shouldPersistProgress(item: DownloadItem): Boolean {
+        val now = DownloadsClock.nowEpochMs()
+        val previous = lastProgressPersistAt[item.id] ?: 0L
+        if (now - previous < PROGRESS_PERSIST_INTERVAL_MS) return false
+        lastProgressPersistAt[item.id] = now
+        return true
+    }
+
     private fun replaceItem(item: DownloadItem) {
         val updated = _uiState.value.items.map { existing ->
             if (existing.id == item.id) item else existing
@@ -1186,9 +1356,7 @@ object DownloadsRepository {
     }
 
     private fun persist() {
-        DownloadsStorage.savePayload(
-            DownloadsCodec.encodeItems(_uiState.value.items),
-        )
+        DownloadsStorage.savePayload(DownloadsCodec.encodePayload(_uiState.value.items))
     }
 
     private fun persistStatus() {
@@ -1726,29 +1894,44 @@ object DownloadsRepository {
     }
 }
 
+internal fun DownloadItem.hasPlayableLocalFile(): Boolean =
+    status == DownloadStatus.Completed &&
+        DownloadsPlatformDownloader.resolveLocalFileUri(
+            localFileUri = localFileUri,
+            destinationFileName = fileName,
+        ) != null
+
 @Serializable
-private data class StoredDownloadsPayload(
+internal data class StoredDownloadsPayload(
     val items: List<DownloadItem> = emptyList(),
+    val showMetadata: Map<String, StoredOfflineMeta> = emptyMap(),
 )
 
-private object DownloadsCodec {
+@Serializable
+private data class StoredDownloadItemsPayload(val items: List<DownloadItem> = emptyList())
+
+internal object DownloadsCodec {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    fun decodeItems(payload: String): List<DownloadItem> =
-        runCatching {
-            json.decodeFromString<StoredDownloadsPayload>(payload).items
-        }.getOrDefault(emptyList())
+    fun decodePayload(payload: String): StoredDownloadsPayload = runCatching {
+        val root = json.parseToJsonElement(payload) as? kotlinx.serialization.json.JsonObject
+            ?: return StoredDownloadsPayload()
+        val items = (root["items"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+            .mapNotNull { element -> runCatching { json.decodeFromJsonElement<DownloadItem>(element) }.getOrNull() }
+        val metadata = runCatching {
+            root["showMetadata"]?.let { json.decodeFromJsonElement<Map<String, StoredOfflineMeta>>(it) }.orEmpty()
+        }.getOrDefault(emptyMap())
+        StoredDownloadsPayload(items = items, showMetadata = metadata)
+    }.getOrDefault(StoredDownloadsPayload())
 
-    fun encodeItems(items: Collection<DownloadItem>): String =
-        json.encodeToString(
-            StoredDownloadsPayload(
-                items = items.toList(),
-            ),
-        )
+    fun encodePayload(items: Collection<DownloadItem>): String =
+        json.encodeToString(StoredDownloadItemsPayload(items = items.toList()))
 }
+
+private const val PROGRESS_PERSIST_INTERVAL_MS = 5_000L
 
 private fun sanitizeRequestHeaders(headers: Map<String, String>?): Map<String, String> =
     headers
@@ -1783,7 +1966,7 @@ private fun sanitizeResponseHeaders(headers: Map<String, String>?): Map<String, 
         }
         .toMap()
 
-private fun buildLogicalKey(
+internal fun buildLogicalKey(
     parentMetaId: String,
     seasonNumber: Int?,
     episodeNumber: Int?,

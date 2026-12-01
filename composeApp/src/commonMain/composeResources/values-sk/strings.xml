@@ -2518,8 +2518,6 @@
 <string name="offline_banner_saved_data">Offline: zobrazenie uložených dát</string>
 <string name="submit_intro_segment_preview">Preview</string>
 
-<string name="collections_editor_source_count">%1$d zdrojov</string>
-<string name="collections_folder_count">%1$d priečinkov</string>
 <string name="player_error_stream_expired">Odkaz na stream vypršal. Skúste iný zdroj.</string>
 <string name="player_error_stream_removed">Odkaz na stream vypršal alebo bol odstránený. Skúste iný zdroj.</string>
 <string name="player_error_stream_rate_limited">Príliš veľa požiadaviek na zdroj streamu. Počkajte chvíľu a skúste to znova.</string>
@@ -2542,4 +2540,31 @@
 <string name="settings_playback_downmix_maintain_volume">Zachovať pôvodnú hlasitosť pri downmixovaní</string>
 <string name="settings_playback_downmix_maintain_volume_description">Keď je možnosť vypnutá, normalizácia downmixu môže znížiť celkovú hlasitosť.</string>
 <string name="auth_notice_signed_out">Boli ste odhlásení z Nuvio. Prihláste sa znova.</string>
+
+    <string name="addons_tracking_consent_title">Doplnok na sledovanie</string>
+    <string name="addons_tracking_consent_body">%1$s je doplnok na sledovanie. Nuvio mu bude odosielať vašu aktivitu: čo prehrávate, pozastavíte a zastavíte s pozíciou prehrávania, čo pridáte do knižnice alebo z nej odstránite, a čo označíte ako pozreté alebo nepozreté. Tieto údaje opúšťajú Nuvio a spracúva ich vývojár doplnku a služba, ku ktorej sa pripája.</string>
+    <string name="addons_tracking_consent_checkbox">Súhlasím so zdieľaním aktivity sledovania a knižnice s týmto doplnkom</string>
+    <string name="settings_continue_watching_click_action_title">Pri výbere</string>
+    <string name="settings_continue_watching_click_action_description">Čo sa otvorí po výbere položky Pokračovať v sledovaní</string>
+    <string name="settings_continue_watching_click_action_stream">Otvoriť stream</string>
+    <string name="settings_continue_watching_click_action_stream_desc">Vybrať zdroj alebo pokračovať v prehrávaní</string>
+    <string name="settings_continue_watching_click_action_details">Otvoriť detaily</string>
+    <string name="settings_continue_watching_click_action_details_desc">Otvoriť stránku s detailmi titulu</string>
+    <string name="settings_continue_watching_click_action_details_upcoming">Detaily iba pre nadchádzajúce</string>
+    <string name="settings_continue_watching_click_action_details_upcoming_desc">Otvoriť detaily pre epizódy, ktoré ešte neboli vysielané, a stream pre ostatné</string>
+    <string name="settings_playback_auto_switch_engine_blocked_by_fallback">Ak to chcete použiť, vypnite záložný zdroj pre ďalšiu zhodu.</string>
+    <string name="settings_playback_fallback_next_source">V prípade zlyhania použiť ďalší zhodný zdroj</string>
+    <string name="settings_playback_fallback_next_source_description">Ak automaticky vybratý zdroj zlyhá alebo sa nespustí včas, ticho vyskúšať ďalšie zhodné zdroje.</string>
+    <string name="settings_playback_fallback_max_sources">Zdroje na vyskúšanie pri zlyhaní</string>
+    <string name="settings_playback_fallback_startup_timeout">Čas na spustenie zdroja</string>
+    <string name="settings_playback_fallback_next_source_blocked_by_engine_switch">Ak to chcete použiť, vypnite automatické prepínanie enginu pri chybe prehrávania.</string>
+    <string name="player_error_source_startup_timeout">Zdroj sa nespustil do %1$d sekúnd.</string>
+    <string name="library_filter_genre">Žáner</string>
+    <string name="library_filter_watched">Pozreté</string>
+    <string name="library_filter_year">Rok</string>
+    <string name="library_type_all">Všetko</string>
+    <string name="library_watched_filter_all">Všetko</string>
+    <string name="library_watched_filter_watched">Pozreté</string>
+    <string name="library_watched_filter_unwatched">Nepozreté</string>
+    <string name="subtitle_outline_width">Šírka obrysu</string>
 </resources>

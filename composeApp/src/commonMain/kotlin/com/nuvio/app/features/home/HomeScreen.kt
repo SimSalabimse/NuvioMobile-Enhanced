@@ -1201,7 +1201,6 @@ fun HomeScreen(
                                     viewportHeight = homeViewportHeight,
                                     mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
                                     heroStyle = homeSettingsUiState.heroStyle,
-                                    heroFullWidth = homeSettingsUiState.heroFullWidth,
                                     listState = homeListState,
                                     stretchPx = { heroStretchState.stretchPx },
                                     // animateCollectionGifs doubles as "Home is the visible route" — it already

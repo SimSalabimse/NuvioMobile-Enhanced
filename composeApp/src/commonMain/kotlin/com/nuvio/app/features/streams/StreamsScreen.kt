@@ -143,12 +143,13 @@ fun StreamsScreen(
     episodeNumber: Int? = null,
     episodeTitle: String? = null,
     episodeThumbnail: String? = null,
+    episodeOverview: String? = null,
     resumePositionMs: Long? = null,
     resumeProgressFraction: Float? = null,
     manualSelection: Boolean = false,
     startFromBeginning: Boolean = false,
-    showLoadingScreen: Boolean = false,
     downloadMode: Boolean = false,
+    showLoadingScreen: Boolean = false,
     onStreamSelected: (stream: StreamItem, resumePositionMs: Long?, resumeProgressFraction: Float?) -> Unit = { _, _, _ -> },
     onStreamActionOpen: (
         stream: StreamItem,
@@ -351,17 +352,12 @@ fun StreamsScreen(
                 appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
                 resumePositionMs = effectiveResumePositionMs,
                 resumeProgressFraction = effectiveResumeProgressFraction,
-                onStreamSelected = { stream, positionMs, progressFraction ->
-                    if (downloadMode) {
-                        startStreamDownload(stream)
-                    } else {
-                        onStreamSelected(stream, positionMs, progressFraction)
-                    }
-                },
+                onStreamSelected = onStreamSelected,
                 onStreamLongPress = { stream -> streamActionsTarget = stream },
                 onRefresh = reloadStreams,
                 deviceOffline = deviceOffline,
                 onRetryFailedAddons = retryFailedAddons,
+                backgroundMode = streamDisplaySettings.backgroundMode,
             )
         } else {
             MobileStreamsLayout(
@@ -382,13 +378,7 @@ fun StreamsScreen(
                 appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
                 resumePositionMs = effectiveResumePositionMs,
                 resumeProgressFraction = effectiveResumeProgressFraction,
-                onStreamSelected = { stream, positionMs, progressFraction ->
-                    if (downloadMode) {
-                        startStreamDownload(stream)
-                    } else {
-                        onStreamSelected(stream, positionMs, progressFraction)
-                    }
-                },
+                onStreamSelected = onStreamSelected,
                 onStreamLongPress = { stream -> streamActionsTarget = stream },
                 onRefresh = reloadStreams,
                 deviceOffline = deviceOffline,
@@ -552,6 +542,23 @@ private fun MobileStreamsLayout(
                         onFilterSelected = { addonId -> StreamsRepository.selectFilter(addonId) },
                         onRefresh = onRefresh,
                     )
+                    val smartSettings by SmartStreamSettingsRepository.state.collectAsStateWithLifecycle()
+                    val smartStreams = if (smartSettings.smartSorting) {
+                        rememberSmartStreams(
+                            listState = rememberStreamSearchResult(uiState, searchQuery, showSearchField).uiState,
+                            allState = uiState,
+                            debridEnabled = debridEnabled,
+                            isEpisode = isEpisode,
+                        ).also { state ->
+                            SmartStreamControls(
+                                state = state,
+                                onPlay = { stream -> onStreamSelected(stream, resumePositionMs, resumeProgressFraction) },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    }
 
                     if (showSearchField) {
                         StreamSearchField(
@@ -571,9 +578,15 @@ private fun MobileStreamsLayout(
                         StreamSearchEmptyBlock(modifier = Modifier.weight(1f))
                         return@Column
                     }
+                    if (smartStreams?.result?.emptyBecauseOfFilters == true) {
+                        SmartFiltersEmptyBlock(modifier = Modifier.weight(1f))
+                        return@Column
+                    }
 
                     StreamList(
-                        uiState = listUiState.uiState,
+                        uiState = smartStreams?.result?.listState ?: listUiState.uiState,
+                        smartStreams = smartStreams?.result?.sortedStreams,
+                        bestStream = smartStreams?.result?.best?.stream,
                         debridEnabled = debridEnabled,
                         appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                         deviceOffline = deviceOffline,
@@ -815,6 +828,9 @@ internal fun StreamList(
     resumePositionMs: Long?,
     resumeProgressFraction: Float?,
     modifier: Modifier = Modifier,
+    smartStreams: List<StreamItem>? = null,
+    bestStream: StreamItem? = null,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val filteredGroups = uiState.filteredGroups
     val anyLoading = filteredGroups.any { it.isLoading }
@@ -829,8 +845,12 @@ internal fun StreamList(
         StreamBadgeSettingsRepository.uiState
     }.collectAsStateWithLifecycle()
     val pinnedSourceIds by rememberPinnedStreamSourceIds()
-    val pinnedFirst = remember(filteredGroups, pinnedSourceIds) {
-        splitPinnedSources(filteredGroups, pinnedSourceIds)
+    val pinnedFirst = remember(filteredGroups, pinnedSourceIds, smartStreams) {
+        if (smartStreams != null) {
+            PinnedFirstStreamGroups(emptyList(), emptyList())
+        } else {
+            splitPinnedSources(filteredGroups, pinnedSourceIds)
+        }
     }
     val listPhase = resolveStreamListPhase(
         statuses = filteredGroups.map { it.resolvedFetchStatus() },
@@ -858,6 +878,9 @@ internal fun StreamList(
         ),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
+        header?.let { listHeader ->
+            item(key = "list_header", contentType = "list_header") { listHeader() }
+        }
         sharedStream?.let { shared ->
             item(key = "shared_stream") {
                 Column {
@@ -944,6 +967,22 @@ internal fun StreamList(
                         resumeProgressFraction = resumeProgressFraction,
                     )
                 }
+                if (smartStreams != null) {
+                    smartSortedStreamSection(
+                        streams = smartStreams,
+                        bestStream = bestStream,
+                        debridEnabled = debridEnabled,
+                        appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
+                        showFileSizeBadges = streamBadgeSettings.showFileSizeBadges,
+                        showAddonLogo = streamBadgeSettings.showAddonLogo,
+                        badgePlacement = streamBadgeSettings.badgePlacement,
+                        torrentNotSupportedText = torrentNotSupportedText,
+                        onStreamSelected = onStreamSelected,
+                        onStreamLongPress = onStreamLongPress,
+                        resumePositionMs = resumePositionMs,
+                        resumeProgressFraction = resumeProgressFraction,
+                    )
+                }
                 if (anyLoading) {
                     item {
                         FooterLoadingBlock(checkingMoreAddonsText = checkingMoreAddonsText)
@@ -1023,6 +1062,7 @@ private fun LazyListScope.streamSection(
                 )
             },
         ) { _, stream ->
+            val isDownloaded = stream.isLocalDownload
             val isSelectable = stream.isSelectableForPlayback(debridEnabled)
             val isUnsupportedTorrentStream =
                 stream.needsLocalDebridResolve &&
@@ -1030,13 +1070,16 @@ private fun LazyListScope.streamSection(
                     !(debridEnabled && stream.isAddonDebridCandidate)
             StreamCard(
                 stream = stream,
-                enabled = isSelectable || isUnsupportedTorrentStream,
+                enabled = isSelectable || isUnsupportedTorrentStream || isDownloaded,
                 appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                 showFileSizeBadges = showFileSizeBadges,
                 showAddonLogo = showAddonLogo,
                 badgePlacement = badgePlacement,
+                isCurrent = isDownloaded,
+                currentLabel = if (isDownloaded) stringResource(Res.string.provider_downloaded) else null,
+                outlined = isDownloaded,
                 onClick = {
-                    if (isSelectable) {
+                    if (isSelectable || isDownloaded) {
                         onStreamSelected(stream, resumePositionMs, resumeProgressFraction)
                     } else if (isUnsupportedTorrentStream) {
                         NuvioToastController.show(torrentNotSupportedText)
@@ -1062,7 +1105,8 @@ internal fun splitPinnedSources(
     groups: List<AddonStreamGroup>,
     pinnedSourceIds: List<String>,
 ): PinnedFirstStreamGroups {
-    if (pinnedSourceIds.isEmpty()) return PinnedFirstStreamGroups(emptyList(), groups)
+    val (downloaded, nonDownloaded) = groups.partition { it.isLocalDownload }
+    if (pinnedSourceIds.isEmpty()) return PinnedFirstStreamGroups(downloaded, nonDownloaded)
 
     val pinnedRank = HashMap<String, Int>(pinnedSourceIds.size)
     pinnedSourceIds.forEachIndexed { index, key ->
@@ -1072,7 +1116,7 @@ internal fun splitPinnedSources(
     val pinned = mutableListOf<Pair<Int, AddonStreamGroup>>()
     val remaining = mutableListOf<AddonStreamGroup>()
 
-    groups.forEach { group ->
+    nonDownloaded.forEach { group ->
         val isDebridGroup = group.addonId.startsWith("debrid:")
         val pinnedStreams = if (isDebridGroup) {
             emptyMap()
@@ -1111,7 +1155,7 @@ internal fun splitPinnedSources(
     }
 
     return PinnedFirstStreamGroups(
-        pinnedGroups = pinned.sortedBy { it.first }.map { it.second },
+        pinnedGroups = downloaded + pinned.sortedBy { it.first }.map { it.second },
         remainingGroups = remaining,
     )
 }
@@ -1191,7 +1235,7 @@ private fun StreamSectionHeader(
                 )
             }
             Text(
-                text = group.addonName,
+                text = group.displayName(),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
@@ -1373,16 +1417,18 @@ private fun StreamActionsSheet(
                     }
                 },
             )
-            NuvioBottomSheetActionRow(
-                icon = Icons.Rounded.Download,
-                title = stringResource(Res.string.streams_download_file),
-                onClick = {
-                    onDownload(stream)
-                    coroutineScope.launch {
-                        dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
-                    }
-                },
-            )
+            if (!stream.isLocalDownload) {
+                NuvioBottomSheetActionRow(
+                    icon = Icons.Rounded.Download,
+                    title = stringResource(Res.string.streams_download_file),
+                    onClick = {
+                        onDownload(stream)
+                        coroutineScope.launch {
+                            dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -1640,3 +1686,16 @@ internal fun StreamSearchEmptyBlock(modifier: Modifier = Modifier) {
         )
     }
 }
+
+/** The source name to show; the downloaded copy is labelled here because it's built outside composition. */
+@Composable
+internal fun AddonStreamGroup.displayName(): String =
+    displayAddonName(addonId, addonName)
+
+@Composable
+internal fun StreamItem.displayAddonName(): String =
+    displayAddonName(addonId, addonName)
+
+@Composable
+internal fun displayAddonName(addonId: String, addonName: String): String =
+    if (addonId == DOWNLOADED_ADDON_ID) stringResource(Res.string.provider_downloaded) else addonName

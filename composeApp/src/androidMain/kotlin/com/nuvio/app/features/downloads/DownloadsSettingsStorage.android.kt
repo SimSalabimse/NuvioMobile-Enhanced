@@ -92,6 +92,15 @@ actual object DownloadsSettingsStorage {
         preferences?.edit()?.apply { if (value == null) remove(stored) else putString(stored, value) }?.apply()
     }
 
+    actual fun loadInt(key: String): Int? {
+        val stored = scoped(key)
+        return preferences?.let { prefs -> if (prefs.contains(stored)) prefs.getInt(stored, 0) else null }
+    }
+
+    actual fun saveInt(key: String, value: Int) {
+        preferences?.edit()?.putInt(scoped(key), value)?.apply()
+    }
+
     actual fun loadDouble(key: String): Double? {
         val stored = scoped(key)
         return preferences?.let { prefs ->

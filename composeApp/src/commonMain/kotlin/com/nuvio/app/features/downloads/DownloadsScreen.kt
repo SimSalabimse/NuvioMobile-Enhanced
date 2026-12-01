@@ -995,13 +995,6 @@ private fun DownloadRow(
     }
 }
 
-private fun DownloadItem.displayTitle(): String =
-    if (isEpisode) {
-        episodeTitle?.trim()?.takeIf { it.isNotBlank() } ?: title
-    } else {
-        title
-    }
-
 @Composable
 private fun downloadDisplaySubtitle(
     item: DownloadItem,
@@ -1261,8 +1254,6 @@ private fun DownloadsCompactHeader(
         actions()
     }
 }
-
-private fun formatBytes(bytes: Long): String = formatDownloadBytes(bytes)
 
 /**
  * Sizes for lines that must fit: whole KB/MB and one decimal from a GB up ("134 MB", "1.9 GB",

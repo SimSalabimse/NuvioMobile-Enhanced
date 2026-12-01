@@ -1,33 +1,19 @@
 package com.nuvio.app.features.autosync
 
-import androidx.media3.common.C
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.ParsableByteArray
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.container.Mp4Box
-import androidx.media3.extractor.GaplessInfoHolder
-import androidx.media3.extractor.mp4.BoxParser
-import androidx.media3.extractor.mp4.TrackSampleTable
 import com.nuvio.app.features.player.SubtitleSyncCue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import java.util.ArrayDeque
-import java.util.LinkedHashMap
-import java.util.concurrent.TimeUnit
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlin.math.max
 
 /**
@@ -39,12 +25,17 @@ import kotlin.math.max
  *
  * This is deliberately best-effort. If range requests, Tracks, or subtitle Cues are unavailable,
  * AutoSync falls back to the existing live Media3 observation path.
+ *
+ * Seekable MP4 sources are indexed from their `moov` sample tables ([Mp4SubtitleSampleTables]).
  */
-@OptIn(UnstableApi::class)
 internal actual object EmbeddedSubtitleTimelineLoader {
     private const val TOTAL_TIMEOUT_MS = 7_000L
     private const val INITIAL_PROBE_BYTES = 512 * 1024
     private const val HEADER_PROBE_BYTES = 64
+    private const val METADATA_ELEMENT_PROBE_BYTES = 16 * 1024
+    private const val CUES_FALLBACK_PROBE_BYTES = 128 * 1024
+    private const val MAX_CUES_DIRECT_FETCH_BYTES = 2 * 1024 * 1024
+    private const val MAX_MP4_DIRECT_MOOV_BYTES = 4 * 1024 * 1024
     private const val TAIL_PROBE_BYTES = 4 * 1024 * 1024
     private const val MAX_SEEK_HEAD_BYTES = 2 * 1024 * 1024
     private const val MAX_INFO_BYTES = 512 * 1024
@@ -57,9 +48,15 @@ internal actual object EmbeddedSubtitleTimelineLoader {
     private const val DEFAULT_CUE_DURATION_MS = 5_000L
     private const val LAST_MKV_CUE_ESTIMATED_DURATION_MS = 2_000L
     private const val MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS = 4_000L
+    private const val PGS_SILENCE_BOUNDARY_MS = 10_000L
+    private const val PGS_MIN_DISPLAY_DURATION_MS = 150L
+    private const val PGS_MAX_DISPLAY_DURATION_MS = 10_000L
+    private const val PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS = 400L
     private const val MATROSKA_PGS_CODEC_ID = "S_HDMV/PGS"
     private const val MATROSKA_ASS_CODEC_ID = "S_TEXT/ASS"
     private const val MATROSKA_SSA_CODEC_ID = "S_TEXT/SSA"
+    private const val MATROSKA_LEGACY_ASS_CODEC_ID = "S_ASS"
+    private const val MATROSKA_LEGACY_SSA_CODEC_ID = "S_SSA"
     private const val MIN_INDEXED_CUES = 8
     private const val MIN_INDEXED_SPAN_MS = 30_000L
     private const val MAX_CACHE_ENTRIES = 2
@@ -67,6 +64,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
     private const val MAX_MP4_MOOV_BYTES = 24 * 1024 * 1024
     private const val MAX_MP4_TOP_LEVEL_BOXES = 64
     private const val MP4_BOX_HEADER_BYTES = 16
+    private const val MP4_TYPE_moov = 0x6D6F6F76
 
     // Top-level Matroska/EBML IDs.
     private const val ID_EBML = 0x1A45DFA3L
@@ -108,25 +106,8 @@ internal actual object EmbeddedSubtitleTimelineLoader {
     private const val ID_CUE_TRACK = 0xF7L
     private const val ID_CUE_DURATION = 0xB2L
 
-    private val httpClient = OkHttpClient.Builder()
-        .dns(com.nuvio.app.core.network.NuvioDns)
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .callTimeout(5, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
-
-    private val cacheLock = Any()
-    private val cache = object : LinkedHashMap<String, CachedLoadResult>(
-        MAX_CACHE_ENTRIES,
-        0.75f,
-        true,
-    ) {
-        override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, CachedLoadResult>?,
-        ): Boolean = size > MAX_CACHE_ENTRIES
-    }
+    private val cacheLock = SynchronizedObject()
+    private val cache = AutoSyncLruCache<String, CachedLoadResult>(MAX_CACHE_ENTRIES)
     private val inFlight = mutableMapOf<String, CompletableDeferred<IndexedEmbeddedTimeline?>>()
 
     /**
@@ -138,7 +119,12 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
     ) {
-        scope.launch { load(sourceUrl, sourceHeaders) }
+        scope.launch {
+            val loaded = load(sourceUrl, sourceHeaders)
+            if (loaded != null && loaded.tracks.isNotEmpty()) {
+                AutomaticSubtitleSync.warmIndexedReferences(loaded)
+            }
+        }
     }
 
     actual suspend fun load(
@@ -152,7 +138,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         }
 
         val cacheKey = "$sourceUrl#${sourceHeaders.hashCode()}"
-        val nowNs = System.nanoTime()
+        val nowNs = autoSyncNanoTime()
         val ownedLoad = CompletableDeferred<IndexedEmbeddedTimeline?>()
         val activeLoad = synchronized(cacheLock) {
             val cached = cache[cacheKey]
@@ -172,6 +158,9 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                 // The owning load was cancelled (e.g. its player closed). Load for this caller
                 // unless this caller itself is the one being cancelled.
                 currentCoroutineContext().ensureActive()
+                synchronized(cacheLock) {
+                    if (inFlight[cacheKey] === activeLoad) inFlight.remove(cacheKey)
+                }
                 load(sourceUrl, sourceHeaders)
             }
         }
@@ -180,10 +169,10 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             return loadAndCache(cacheKey, sourceUrl, sourceHeaders)
                 .also(ownedLoad::complete)
         } finally {
-            ownedLoad.cancel()
             synchronized(cacheLock) {
                 if (inFlight[cacheKey] === ownedLoad) inFlight.remove(cacheKey)
             }
+            ownedLoad.cancel()
         }
     }
 
@@ -208,7 +197,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             synchronized(cacheLock) {
                 cache[cacheKey] = CachedLoadResult(
                     timeline = loaded,
-                    createdAtNs = System.nanoTime(),
+                    createdAtNs = autoSyncNanoTime(),
                 )
             }
             loaded
@@ -219,7 +208,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             synchronized(cacheLock) {
                 cache[cacheKey] = CachedLoadResult(
                     timeline = null,
-                    createdAtNs = System.nanoTime(),
+                    createdAtNs = autoSyncNanoTime(),
                 )
             }
             null
@@ -230,9 +219,9 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
     ): IndexedEmbeddedTimeline? {
-        val startedAtNs = System.nanoTime()
+        val startedAtNs = autoSyncNanoTime()
         val stats = RangeStats(
-            deadlineNs = System.nanoTime() + TOTAL_TIMEOUT_MS * 1_000_000L,
+            deadlineNs = autoSyncNanoTime() + TOTAL_TIMEOUT_MS * 1_000_000L,
             maxBytes = MAX_TOTAL_DOWNLOAD_BYTES,
             maxRequests = MAX_RANGE_REQUESTS,
         )
@@ -270,7 +259,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
 
         // Resolve SeekHead chains. SeekPosition is relative to Segment payload start.
         val resolvedPositions = mutableMapOf<Long, Long>()
-        directPositions.forEach { (id, position) -> resolvedPositions.putIfAbsent(id, position) }
+        directPositions.forEach { (id, position) -> resolvedPositions.autoSyncPutIfAbsent(id, position) }
 
         val seekHeadQueue = ArrayDeque<Long>()
         directPositions[ID_SEEK_HEAD]?.let(seekHeadQueue::addLast)
@@ -294,11 +283,12 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                 expectedId = ID_SEEK_HEAD,
                 maxElementBytes = MAX_SEEK_HEAD_BYTES,
                 stats = stats,
+                totalLength = initialMetadata.totalLength,
             ) ?: continue
 
             parseSeekHead(seekHeadBytes).forEach { (id, relativePosition) ->
                 val absolute = segmentDataStart + relativePosition
-                if (resolvedPositions.putIfAbsent(id, absolute) == null && id == ID_SEEK_HEAD) {
+                if (resolvedPositions.autoSyncPutIfAbsent(id, absolute) == null && id == ID_SEEK_HEAD) {
                     seekHeadQueue.addLast(absolute)
                 } else if (id == ID_SEEK_HEAD && absolute !in visitedSeekHeads) {
                     seekHeadQueue.addLast(absolute)
@@ -321,6 +311,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                     expectedId = ID_INFO,
                     maxElementBytes = MAX_INFO_BYTES,
                     stats = stats,
+                    totalLength = initialMetadata.totalLength,
                 )
             }
             ?.let(::parseTimestampScaleNs)
@@ -328,28 +319,28 @@ internal actual object EmbeddedSubtitleTimelineLoader {
 
         val tracksPosition = resolvedPositions[ID_TRACKS] ?: directPositions[ID_TRACKS]
             ?: return null
-        val subtitleTracks = (
-            extractElementFromInitialProbe(
-                initialBytes = initialMetadata.initialBytes,
-                absolutePosition = tracksPosition,
-                expectedId = ID_TRACKS,
-                maxElementBytes = MAX_TRACKS_BYTES,
-            ) ?: fetchElementAt(
-                sourceUrl = sourceUrl,
-                sourceHeaders = sourceHeaders,
-                absolutePosition = tracksPosition,
-                expectedId = ID_TRACKS,
-                maxElementBytes = MAX_TRACKS_BYTES,
-                stats = stats,
-            )
-            )?.let(::parseSubtitleTracks).orEmpty()
+        val tracksBytes = extractElementFromInitialProbe(
+            initialBytes = initialMetadata.initialBytes,
+            absolutePosition = tracksPosition,
+            expectedId = ID_TRACKS,
+            maxElementBytes = MAX_TRACKS_BYTES,
+        ) ?: fetchElementAt(
+            sourceUrl = sourceUrl,
+            sourceHeaders = sourceHeaders,
+            absolutePosition = tracksPosition,
+            expectedId = ID_TRACKS,
+            maxElementBytes = MAX_TRACKS_BYTES,
+            stats = stats,
+            totalLength = initialMetadata.totalLength,
+        ) ?: return null
+        val subtitleTracks = parseSubtitleTracks(tracksBytes)
         if (subtitleTracks.isEmpty()) {
             return IndexedEmbeddedTimeline(
                 tracks = emptyList(),
                 source = "matroska-no-subtitle-tracks",
                 bytesDownloaded = stats.bytesDownloaded,
                 rangeRequests = stats.requests,
-                loadMs = (System.nanoTime() - startedAtNs) / 1_000_000L,
+                loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
                 skipLiveFallbackWait = true,
                 noSubtitleTracks = true,
             )
@@ -370,6 +361,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                     expectedId = ID_CUES,
                     maxElementBytes = MAX_CUES_BYTES,
                     stats = stats,
+                    totalLength = initialMetadata.totalLength,
                 )
                 )?.let { cuesBytes ->
                 parseSubtitleCueTimelines(
@@ -395,16 +387,15 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                 source = "matroska-cues-no-subtitle-entries",
                 bytesDownloaded = stats.bytesDownloaded,
                 rangeRequests = stats.requests,
-                loadMs = (System.nanoTime() - startedAtNs) / 1_000_000L,
+                loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
                 skipLiveFallbackWait = true,
             )
         }
 
         val referenceTracks = subtitleTracks.mapNotNull { track ->
             val parsedTimeline = parsedCues[track.number] ?: return@mapNotNull null
+            // parseSubtitleCueTimelines already returns cues sorted and deduplicated by startTimeMs.
             val indexedCues = parsedTimeline.cues
-                .sortedBy { it.startTimeMs }
-                .distinctBy { it.startTimeMs }
             // ASS/SSA tracks index every sign and karaoke event along with the dialogue.
             val cues = if (isMatroskaAssCodec(track.codecId)) {
                 AutoSyncAssDialogueFilter.indexedDialogueCues(
@@ -419,15 +410,15 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             if (spanMs < MIN_INDEXED_SPAN_MS) return@mapNotNull null
 
             var selectionFlags = 0
-            if (track.forced) selectionFlags = selectionFlags or C.SELECTION_FLAG_FORCED
+            if (track.forced) selectionFlags = selectionFlags or AutoSyncTrackFlags.SELECTION_FLAG_FORCED
 
             var roleFlags = 0
-            if (track.commentary) roleFlags = roleFlags or C.ROLE_FLAG_COMMENTARY
+            if (track.commentary) roleFlags = roleFlags or AutoSyncTrackFlags.ROLE_FLAG_COMMENTARY
             if (track.hearingImpaired) {
-                roleFlags = roleFlags or C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND
+                roleFlags = roleFlags or AutoSyncTrackFlags.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND
             }
             if (track.visualImpaired || track.textDescriptions) {
-                roleFlags = roleFlags or C.ROLE_FLAG_DESCRIBES_VIDEO
+                roleFlags = roleFlags or AutoSyncTrackFlags.ROLE_FLAG_DESCRIBES_VIDEO
             }
 
             ReferenceTrack(
@@ -453,7 +444,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             source = "matroska-cues",
             bytesDownloaded = stats.bytesDownloaded,
             rangeRequests = stats.requests,
-            loadMs = (System.nanoTime() - startedAtNs) / 1_000_000L,
+            loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
         )
     }
 
@@ -486,53 +477,64 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         }
 
         val moovEnd = moovLocation.position + moovLocation.size
+        val moovSizeInt = moovLocation.size.toInt()
         val moovBytes =
-            if (moovEnd <= initial.bytes.size.toLong()) {
-                initial.bytes.copyOfRange(moovLocation.position.toInt(), moovEnd.toInt())
-            } else {
-                fetchRange(
-                    sourceUrl = sourceUrl,
-                    sourceHeaders = sourceHeaders,
-                    start = moovLocation.position,
-                    length = moovLocation.size.toInt(),
-                    requirePartialContent = moovLocation.position > 0L,
-                    stats = stats,
-                    requireExactLength = true,
-                )?.bytes ?: return null
+            when {
+                moovLocation.prefetchedBytes != null &&
+                    moovLocation.prefetchedBytes.size >= moovSizeInt -> {
+                    if (moovLocation.prefetchedBytes.size == moovSizeInt) {
+                        moovLocation.prefetchedBytes
+                    } else {
+                        moovLocation.prefetchedBytes.copyOf(moovSizeInt)
+                    }
+                }
+                moovEnd <= initial.bytes.size.toLong() -> {
+                    initial.bytes.copyOfRange(moovLocation.position.toInt(), moovEnd.toInt())
+                }
+                moovLocation.prefetchedBytes != null &&
+                    moovLocation.prefetchedBytes.isNotEmpty() -> {
+                    val already = moovLocation.prefetchedBytes
+                    val remainder = fetchRange(
+                        sourceUrl = sourceUrl,
+                        sourceHeaders = sourceHeaders,
+                        start = moovLocation.position + already.size.toLong(),
+                        length = moovSizeInt - already.size,
+                        requirePartialContent = true,
+                        stats = stats,
+                        requireExactLength = true,
+                    )?.bytes ?: return null
+                    ByteArray(moovSizeInt).also { merged ->
+                        already.copyInto(merged, 0, 0, already.size)
+                        remainder.copyInto(merged, already.size, 0, remainder.size)
+                    }
+                }
+                else -> {
+                    fetchRange(
+                        sourceUrl = sourceUrl,
+                        sourceHeaders = sourceHeaders,
+                        start = moovLocation.position,
+                        length = moovSizeInt,
+                        requirePartialContent = moovLocation.position > 0L,
+                        stats = stats,
+                        requireExactLength = true,
+                    )?.bytes ?: return null
+                }
             }
 
-        val moov = parseMp4MoovTextTracks(moovBytes) ?: return null
-        if (moov.containerChildren.isEmpty()) {
+        val index = Mp4SubtitleSampleTables.parse(moovBytes) ?: return null
+        if (!index.hasTextTracks) {
             return IndexedEmbeddedTimeline(
                 tracks = emptyList(),
                 source = "mp4-no-text-tracks",
                 bytesDownloaded = stats.bytesDownloaded,
                 rangeRequests = stats.requests,
-                loadMs = (System.nanoTime() - startedAtNs) / 1_000_000L,
+                loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
                 skipLiveFallbackWait = true,
                 noSubtitleTracks = true,
             )
         }
 
-        val sampleTables = try {
-            BoxParser.parseTraks(
-                moov,
-                GaplessInfoHolder(),
-                C.TIME_UNSET,
-                null,
-                false,
-                isQuickTimeContainer(initial.bytes, sourceUrl),
-            ) { track ->
-                track?.takeIf {
-                    it.type == C.TRACK_TYPE_TEXT &&
-                        isSupportedIndexedMp4SubtitleMime(it.format.sampleMimeType)
-                }
-            }
-        } catch (error: Exception) {
-            return null
-        }
-
-        val referenceTracks = sampleTables.mapNotNull(::buildMp4ReferenceTrack)
+        val referenceTracks = index.tables.mapNotNull(::buildMp4ReferenceTrack)
         if (referenceTracks.isEmpty()) {
             return null
         }
@@ -542,7 +544,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             source = "mp4-sample-table",
             bytesDownloaded = stats.bytesDownloaded,
             rangeRequests = stats.requests,
-            loadMs = (System.nanoTime() - startedAtNs) / 1_000_000L,
+            loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
         )
     }
 
@@ -556,6 +558,8 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         var position = 0L
         var boxCount = 0
         var firstBox = true
+        var cachedTailStart = -1L
+        var cachedTailBytes: ByteArray? = null
 
         while (boxCount++ < MAX_MP4_TOP_LEVEL_BOXES) {
             val totalLength = initial.totalLength
@@ -566,21 +570,51 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                     position <= Int.MAX_VALUE.toLong() &&
                     position + MP4_BOX_HEADER_BYTES <= initial.bytes.size.toLong()
 
+            val cachedTail = cachedTailBytes
+            val cachedTailOffset = if (cachedTail != null && position >= cachedTailStart) {
+                (position - cachedTailStart).takeIf { it <= Int.MAX_VALUE.toLong() }?.toInt()
+            } else {
+                null
+            }
+            val inCachedTail = cachedTail != null && cachedTailOffset != null && (
+                cachedTailOffset + MP4_BOX_HEADER_BYTES <= cachedTail.size ||
+                    (totalLength != null && cachedTailStart + cachedTail.size >= totalLength && cachedTailOffset + 8 <= cachedTail.size)
+                )
+
             val headerBytes: ByteArray
             val headerOffset: Int
             if (inInitial) {
                 headerBytes = initial.bytes
                 headerOffset = position.toInt()
+            } else if (inCachedTail) {
+                headerBytes = cachedTail
+                headerOffset = cachedTailOffset
             } else {
+                // When jumping near EOF (typical trailing moov after mdat), fetch the tail once
+                // and reuse it across any preceding trailer boxes (e.g. free/skip) before moov.
+                val remainingToEof = totalLength?.minus(position)?.takeIf { it > 0L }
+                val requestLength = if (
+                    remainingToEof != null &&
+                    remainingToEof <= MAX_MP4_DIRECT_MOOV_BYTES.toLong() &&
+                    remainingToEof <= stats.remainingByteBudget()
+                ) {
+                    remainingToEof.toInt()
+                } else {
+                    MP4_BOX_HEADER_BYTES
+                }
                 headerBytes = fetchRange(
                     sourceUrl = sourceUrl,
                     sourceHeaders = sourceHeaders,
                     start = position,
-                    length = MP4_BOX_HEADER_BYTES,
+                    length = requestLength,
                     requirePartialContent = position > 0L,
                     stats = stats,
                 )?.bytes ?: return null
                 headerOffset = 0
+                if (headerBytes.size > MP4_BOX_HEADER_BYTES) {
+                    cachedTailStart = position
+                    cachedTailBytes = headerBytes
+                }
             }
 
             val header = readMp4BoxHeader(
@@ -596,8 +630,24 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                 firstBox = false
             }
 
-            if (header.type == Mp4Box.TYPE_moov) {
-                return Mp4BoxLocation(position = position, size = header.size)
+            if (header.type == MP4_TYPE_moov) {
+                val tail = cachedTailBytes
+                val prefetched = if (tail != null && position >= cachedTailStart && position - cachedTailStart < tail.size.toLong()) {
+                    val off = (position - cachedTailStart).toInt()
+                    val end = minOf(tail.size.toLong(), off.toLong() + header.size.coerceAtMost(tail.size.toLong())).toInt()
+                    when {
+                        off == 0 && end == tail.size -> tail
+                        off in 0 until end -> tail.copyOfRange(off, end)
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+                return Mp4BoxLocation(
+                    position = position,
+                    size = header.size,
+                    prefetchedBytes = prefetched,
+                )
             }
             if (header.size <= 0L || position > Long.MAX_VALUE - header.size) return null
             position += header.size
@@ -605,117 +655,10 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         return null
     }
 
-    /**
-     * Build only Media3's required moov tree and retain only text trak boxes. This avoids copying
-     * large video/audio sample tables a second time on memory-constrained TV hardware.
-     */
-    private fun parseMp4MoovTextTracks(bytes: ByteArray): Mp4Box.ContainerBox? {
-        val root = readMp4BoxHeader(
-            bytes = bytes,
-            offset = 0,
-            limit = bytes.size,
-            extendsToEndSize = bytes.size.toLong(),
-        ) ?: return null
-        if (root.type != Mp4Box.TYPE_moov || root.size != bytes.size.toLong()) {
-            return null
-        }
-
-        val rootEnd = root.size.toInt()
-        if (hasDirectMp4Child(bytes, root.headerSize, rootEnd, Mp4Box.TYPE_mvex)) {
-            // Fragmented MP4 needs moof/trun parsing; leave it to the existing live fallback.
-            return null
-        }
-
-        val moov = Mp4Box.ContainerBox(Mp4Box.TYPE_moov, rootEnd.toLong())
-        var position = root.headerSize
-        while (position < rootEnd) {
-            val child = readMp4BoxHeader(
-                bytes = bytes,
-                offset = position,
-                limit = rootEnd,
-                extendsToEndSize = (rootEnd - position).toLong(),
-            ) ?: return null
-            val childEnd = mp4BoxEnd(position, child, rootEnd) ?: return null
-
-            when (child.type) {
-                Mp4Box.TYPE_mvhd -> addMp4Leaf(moov, bytes, position, childEnd, child.type)
-                Mp4Box.TYPE_trak -> {
-                    if (isMp4TextTrack(bytes, child.dataStart(position), childEnd)) {
-                        val parsed = parseMp4Container(bytes, position, childEnd, child)
-                            ?: return null
-                        moov.add(parsed)
-                    }
-                }
-            }
-            position = childEnd
-        }
-        return moov
-    }
-
-    private fun parseMp4Container(
-        bytes: ByteArray,
-        boxStart: Int,
-        boxEnd: Int,
-        header: Mp4BoxHeader,
-    ): Mp4Box.ContainerBox? {
-        val container = Mp4Box.ContainerBox(header.type, boxEnd.toLong())
-        var position = header.dataStart(boxStart)
-
-        while (position < boxEnd) {
-            val child = readMp4BoxHeader(
-                bytes = bytes,
-                offset = position,
-                limit = boxEnd,
-                extendsToEndSize = (boxEnd - position).toLong(),
-            ) ?: return null
-            val childEnd = mp4BoxEnd(position, child, boxEnd) ?: return null
-
-            if (isNeededMp4ContainerType(child.type)) {
-                val parsed = parseMp4Container(bytes, position, childEnd, child) ?: return null
-                container.add(parsed)
-            } else if (isNeededMp4LeafType(child.type)) {
-                addMp4Leaf(container, bytes, position, childEnd, child.type)
-            }
-            position = childEnd
-        }
-        return container
-    }
-
-    private fun addMp4Leaf(
-        parent: Mp4Box.ContainerBox,
-        bytes: ByteArray,
-        start: Int,
-        end: Int,
-        type: Int,
-    ) {
-        parent.add(Mp4Box.LeafBox(type, ParsableByteArray(bytes.copyOfRange(start, end))))
-    }
-
-    private fun isMp4TextTrack(bytes: ByteArray, trakDataStart: Int, trakEnd: Int): Boolean {
-        val mdia = findDirectMp4Child(bytes, trakDataStart, trakEnd, Mp4Box.TYPE_mdia)
-            ?: return false
-        val hdlr = findDirectMp4Child(bytes, mdia.dataStart, mdia.end, Mp4Box.TYPE_hdlr)
-            ?: return false
-
-        // hdlr = header + version/flags + pre_defined + handler_type.
-        val handlerOffset = hdlr.start + hdlr.headerSize + 8
-        if (handlerOffset + 4 > hdlr.end) return false
-        val handlerType = readMp4Int(bytes, handlerOffset)
-        return handlerType == 0x74657874 || // text
-            handlerType == 0x7362746c || // sbtl
-            handlerType == 0x73756274 || // subt
-            handlerType == 0x636c6370 || // clcp
-            handlerType == 0x73756270 // subp
-    }
-
-    private fun buildMp4ReferenceTrack(table: TrackSampleTable): ReferenceTrack? {
-        val format = table.track.format
-        val mimeType = format.sampleMimeType ?: return null
-        if (!isSupportedIndexedMp4SubtitleMime(mimeType)) return null
-
+    private fun buildMp4ReferenceTrack(table: Mp4SubtitleSampleTable): ReferenceTrack? {
         val cues = ArrayList<SubtitleSyncCue>(table.sampleCount)
         for (index in 0 until table.sampleCount) {
-            if (isEmptyMp4SubtitleSample(mimeType, table.sizes[index])) continue
+            if (isEmptyMp4SubtitleSample(table.codec, table.sizes[index])) continue
 
             val startUs = table.timestampsUs[index]
             if (startUs < 0L) continue
@@ -724,7 +667,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             } else {
                 table.durationUs
             }
-            val endUs = if (nextUs == C.TIME_UNSET || nextUs <= startUs) {
+            val endUs = if (nextUs <= startUs) {
                 startUs + DEFAULT_CUE_DURATION_MS * 1_000L
             } else {
                 nextUs
@@ -744,110 +687,29 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             return null
         }
 
-        val language = format.language?.takeIf { it.isNotBlank() }
+        val language = table.language?.takeIf { it.isNotBlank() }
+        // MP4 sample entries carry no label or selection/role flags.
         return ReferenceTrack(
-            key = "mp4-samples:" + table.track.id,
+            key = "mp4-samples:" + table.trackId,
             language = language,
             cues = normalized,
-            label = format.label?.takeIf { it.isNotBlank() }
-                ?: ((language ?: "Subtitle") + " [Full]"),
-            selectionFlags = format.selectionFlags,
-            roleFlags = format.roleFlags,
+            label = (language ?: "Subtitle") + " [Full]",
+            selectionFlags = 0,
+            roleFlags = 0,
             generation = -1L,
         )
     }
 
-    private fun isSupportedIndexedMp4SubtitleMime(mimeType: String?): Boolean =
-        mimeType == MimeTypes.APPLICATION_TX3G || mimeType == MimeTypes.APPLICATION_MP4VTT
-
     /** Keep gap samples as timing boundaries, but don't emit them as dialogue cues. */
-    private fun isEmptyMp4SubtitleSample(mimeType: String, sampleSize: Int): Boolean =
-        when (mimeType) {
-            MimeTypes.APPLICATION_TX3G -> sampleSize <= 2
-            MimeTypes.APPLICATION_MP4VTT -> sampleSize <= 8
-            else -> true
+    private fun isEmptyMp4SubtitleSample(codec: Mp4SubtitleCodec, sampleSize: Int): Boolean =
+        when (codec) {
+            Mp4SubtitleCodec.TX3G -> sampleSize <= 2
+            Mp4SubtitleCodec.WVTT -> sampleSize <= 8
         }
-
-    private fun isQuickTimeContainer(initialBytes: ByteArray, sourceUrl: String): Boolean {
-        var position = 0
-        while (position + 8 <= initialBytes.size && position < 4 * 1024) {
-            val header = readMp4BoxHeader(
-                bytes = initialBytes,
-                offset = position,
-                limit = initialBytes.size,
-                extendsToEndSize = (initialBytes.size - position).toLong(),
-            ) ?: break
-            val end = mp4BoxEnd(position, header, initialBytes.size) ?: break
-            if (header.type == 0x66747970) { // ftyp
-                var brandOffset = header.dataStart(position)
-                while (brandOffset + 4 <= end) {
-                    if (readMp4Int(initialBytes, brandOffset) == 0x71742020) return true // "qt  "
-                    brandOffset += 4
-                }
-                return false
-            }
-            position = end
-        }
-
-        val path = sourceUrl.substringBefore('?').substringBefore('#').lowercase()
-        return path.endsWith(".mov") || path.contains(".mov/")
-    }
-
-    private fun hasDirectMp4Child(bytes: ByteArray, start: Int, end: Int, type: Int): Boolean =
-        findDirectMp4Child(bytes, start, end, type) != null
-
-    private fun findDirectMp4Child(
-        bytes: ByteArray,
-        start: Int,
-        end: Int,
-        type: Int,
-    ): Mp4ChildRange? {
-        var position = start
-        while (position < end) {
-            val header = readMp4BoxHeader(
-                bytes = bytes,
-                offset = position,
-                limit = end,
-                extendsToEndSize = (end - position).toLong(),
-            ) ?: return null
-            val childEnd = mp4BoxEnd(position, header, end) ?: return null
-            if (header.type == type) {
-                return Mp4ChildRange(
-                    start = position,
-                    dataStart = header.dataStart(position),
-                    end = childEnd,
-                    headerSize = header.headerSize,
-                )
-            }
-            position = childEnd
-        }
-        return null
-    }
-
-    private fun isNeededMp4ContainerType(type: Int): Boolean =
-        type == Mp4Box.TYPE_mdia ||
-            type == Mp4Box.TYPE_minf ||
-            type == Mp4Box.TYPE_stbl ||
-            type == Mp4Box.TYPE_edts
-
-    private fun isNeededMp4LeafType(type: Int): Boolean =
-        type == Mp4Box.TYPE_tkhd ||
-            type == Mp4Box.TYPE_mdhd ||
-            type == Mp4Box.TYPE_hdlr ||
-            type == Mp4Box.TYPE_stsd ||
-            type == Mp4Box.TYPE_stts ||
-            type == Mp4Box.TYPE_ctts ||
-            type == Mp4Box.TYPE_stsc ||
-            type == Mp4Box.TYPE_stsz ||
-            type == Mp4Box.TYPE_stz2 ||
-            type == Mp4Box.TYPE_stco ||
-            type == Mp4Box.TYPE_co64 ||
-            type == Mp4Box.TYPE_stss ||
-            type == Mp4Box.TYPE_elst
 
     private fun isPlausibleMp4TopLevelType(type: Int): Boolean =
         type == 0x66747970 || // ftyp
-            type == Mp4Box.TYPE_moov ||
+            type == MP4_TYPE_moov ||
             type == 0x6d646174 || // mdat
             type == 0x66726565 || // free
             type == 0x736b6970 || // skip
@@ -883,13 +745,6 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         return Mp4BoxHeader(type = type, size = size, headerSize = headerSize)
     }
 
-    private fun mp4BoxEnd(start: Int, header: Mp4BoxHeader, limit: Int): Int? {
-        if (header.size > Int.MAX_VALUE.toLong()) return null
-        val end = start.toLong() + header.size
-        if (end <= start.toLong() || end > limit.toLong()) return null
-        return end.toInt()
-    }
-
     private fun readMp4UnsignedInt(bytes: ByteArray, offset: Int): Long =
         ((bytes[offset].toLong() and 0xFFL) shl 24) or
             ((bytes[offset + 1].toLong() and 0xFFL) shl 16) or
@@ -919,29 +774,33 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         timestampScaleNs: Long,
         stats: RangeStats,
     ): Map<Int, IndexedSubtitleTimeline>? {
-        val fileLength = totalLength?.takeIf { it > 0L } ?: return null
-        val start = max(0L, fileLength - TAIL_PROBE_BYTES)
-        if (start == 0L) return null
+        val fileLength = totalLength?.takeIf { it > INITIAL_PROBE_BYTES.toLong() } ?: return null
+        val start = max(INITIAL_PROBE_BYTES.toLong(), fileLength - TAIL_PROBE_BYTES)
         val tailLength = (fileLength - start).coerceAtMost(TAIL_PROBE_BYTES.toLong()).toInt()
-        val candidates = fetchRange(
+        val tail = fetchRange(
             sourceUrl = sourceUrl,
             sourceHeaders = sourceHeaders,
             start = start,
             length = tailLength,
             requirePartialContent = true,
             stats = stats,
-        )?.let { tail ->
-            findElementIdOffsets(tail.bytes, ID_CUES).asReversed()
-        } ?: return null
+        ) ?: return null
+        val candidates = findElementIdOffsets(tail.bytes, ID_CUES).asReversed()
         for (relativeOffset in candidates) {
             val absolute = start + relativeOffset
-            val cuesBytes = fetchElementAt(
+            val cuesBytes = extractElementFromInitialProbe(
+                initialBytes = tail.bytes,
+                absolutePosition = relativeOffset.toLong(),
+                expectedId = ID_CUES,
+                maxElementBytes = MAX_CUES_BYTES,
+            ) ?: fetchElementAt(
                 sourceUrl = sourceUrl,
                 sourceHeaders = sourceHeaders,
                 absolutePosition = absolute,
                 expectedId = ID_CUES,
                 maxElementBytes = MAX_CUES_BYTES,
                 stats = stats,
+                totalLength = fileLength,
             ) ?: continue
             val parsed = parseSubtitleCueTimelines(
                 cuesElement = cuesBytes,
@@ -981,7 +840,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             val element = readElement(bytes, position, bytes.size) ?: break
             when (element.id) {
                 ID_SEEK_HEAD, ID_INFO, ID_TRACKS, ID_CUES ->
-                    result.putIfAbsent(element.id, position.toLong())
+                    result.autoSyncPutIfAbsent(element.id, position.toLong())
                 ID_CLUSTER -> break
             }
             val end = element.endWithin(bytes.size) ?: break
@@ -1010,7 +869,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             val id = targetId
             val relativePosition = position
             if (id != null && relativePosition != null) {
-                result.putIfAbsent(id, relativePosition)
+                result.autoSyncPutIfAbsent(id, relativePosition)
             }
         }
         return result
@@ -1089,6 +948,24 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         return result
     }
 
+    private class PrimitiveTrackCueBuffer {
+        var starts = LongArray(256)
+        var durations = LongArray(256) // <= 0L means absent
+        var size = 0
+
+        fun add(startMs: Long, durationMs: Long) {
+            val idx = size
+            if (idx == starts.size) {
+                val newCap = starts.size * 2
+                starts = starts.copyOf(newCap)
+                durations = durations.copyOf(newCap)
+            }
+            starts[idx] = startMs
+            durations[idx] = durationMs
+            size = idx + 1
+        }
+    }
+
     private fun parseSubtitleCueTimelines(
         cuesElement: ByteArray,
         subtitleTracks: List<MatroskaSubtitleTrack>,
@@ -1097,49 +974,85 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         val root = readElement(cuesElement, 0, cuesElement.size) ?: return emptyMap()
         if (root.id != ID_CUES) return emptyMap()
         val rootEnd = root.endWithin(cuesElement.size) ?: return emptyMap()
-        val subtitleTrackNumbers = subtitleTracks.mapTo(mutableSetOf()) { it.number }
-        val pendingByTrack = subtitleTrackNumbers.associateWith { mutableListOf<PendingIndexedCue>() }
-            .toMutableMap()
 
-        forEachChild(cuesElement, root.dataStart, rootEnd) { cuePoint ->
-            if (cuePoint.id != ID_CUE_POINT) return@forEachChild
-            val pointEnd = cuePoint.endWithin(rootEnd) ?: return@forEachChild
-            var cueTimeTicks: Long? = null
-            val positions = mutableListOf<CueTrackPosition>()
+        var maxTrackNum = 0
+        for (i in subtitleTracks.indices) {
+            val n = subtitleTracks[i].number
+            if (n > maxTrackNum) maxTrackNum = n
+        }
+        val useDirectTable = maxTrackNum in 0..256
+        val directBuffers = if (useDirectTable) arrayOfNulls<PrimitiveTrackCueBuffer>(maxTrackNum + 1) else null
+        val mapBuffers = LinkedHashMap<Int, PrimitiveTrackCueBuffer>(subtitleTracks.size * 2)
+        for (i in subtitleTracks.indices) {
+            val n = subtitleTracks[i].number
+            val buf = mapBuffers.getOrPut(n) { PrimitiveTrackCueBuffer() }
+            if (directBuffers != null && n in directBuffers.indices) {
+                directBuffers[n] = buf
+            }
+        }
 
-            forEachChild(cuesElement, cuePoint.dataStart, pointEnd) { child ->
-                when (child.id) {
-                    ID_CUE_TIME -> cueTimeTicks = readUnsigned(cuesElement, child)
-                    ID_CUE_TRACK_POSITIONS -> {
-                        val positionEnd = child.endWithin(pointEnd)
-                        if (positionEnd != null) {
-                            var trackNumber: Int? = null
-                            var durationTicks: Long? = null
-                            forEachChild(cuesElement, child.dataStart, positionEnd) { positionChild ->
-                                when (positionChild.id) {
-                                    ID_CUE_TRACK -> trackNumber = readUnsigned(cuesElement, positionChild)?.toInt()
-                                    ID_CUE_DURATION -> durationTicks = readUnsigned(cuesElement, positionChild)
-                                }
+        fun bufferForTrack(trackNumber: Int): PrimitiveTrackCueBuffer? =
+            if (directBuffers != null) {
+                if (trackNumber in directBuffers.indices) directBuffers[trackNumber] else null
+            } else {
+                mapBuffers[trackNumber]
+            }
+
+        // Reusable scratch for CueTrackPositions encountered before CueTime (rare in Matroska).
+        var deferredTracks = IntArray(8)
+        var deferredDurations = LongArray(8)
+        var deferredCount = 0
+
+        // Zero-allocation inline EBML scanner for Cues -> CuePoint -> CueTime / CueTrackPositions.
+        forEachEbmlChild(cuesElement, root.dataStart, rootEnd, maxCount = 1_000_000) { cpId, cpDataStart, cpEnd ->
+            if (cpId != ID_CUE_POINT) return@forEachEbmlChild
+            var cueTimeMs = -1L
+            var hasCueTime = false
+            deferredCount = 0
+
+            forEachEbmlChild(cuesElement, cpDataStart, cpEnd) { cId, cDataStart, cEnd ->
+                if (cId == ID_CUE_TIME) {
+                    val ticks = readUnsignedInline(cuesElement, cDataStart, cEnd - cDataStart)
+                    val ms = if (ticks >= 0L) ticksToMs(ticks, timestampScaleNs) else null
+                    if (ms != null) {
+                        cueTimeMs = ms
+                        hasCueTime = true
+                    }
+                } else if (cId == ID_CUE_TRACK_POSITIONS) {
+                    var trackNumber = -1
+                    var durationTicks = -1L
+                    forEachEbmlChild(cuesElement, cDataStart, cEnd) { tpId, tpDataStart, tpEnd ->
+                        val v = readUnsignedInline(cuesElement, tpDataStart, tpEnd - tpDataStart)
+                        if (v >= 0L) {
+                            if (tpId == ID_CUE_TRACK) trackNumber = v.toInt()
+                            else if (tpId == ID_CUE_DURATION) durationTicks = v
+                        }
+                    }
+                    val targetBuf = if (trackNumber >= 0) bufferForTrack(trackNumber) else null
+                    if (targetBuf != null) {
+                        val durMs = if (durationTicks > 0L) {
+                            ticksToMs(durationTicks, timestampScaleNs)?.takeIf { it > 0L } ?: 0L
+                        } else {
+                            0L
+                        }
+                        if (hasCueTime) {
+                            targetBuf.add(cueTimeMs, durMs)
+                        } else {
+                            if (deferredCount == deferredTracks.size) {
+                                deferredTracks = deferredTracks.copyOf(deferredTracks.size * 2)
+                                deferredDurations = deferredDurations.copyOf(deferredDurations.size * 2)
                             }
-                            trackNumber?.let { positions += CueTrackPosition(it, durationTicks) }
+                            deferredTracks[deferredCount] = trackNumber
+                            deferredDurations[deferredCount++] = durMs
                         }
                     }
                 }
             }
 
-            val timeTicks = cueTimeTicks ?: return@forEachChild
-            val startMs = ticksToMs(timeTicks, timestampScaleNs) ?: return@forEachChild
-            positions.forEach { position ->
-                if (position.trackNumber !in subtitleTrackNumbers) return@forEach
-                val durationMs = position.durationTicks
-                    ?.let { ticksToMs(it, timestampScaleNs) }
-                    ?.takeIf { it > 0L }
-                pendingByTrack[position.trackNumber]?.add(
-                    PendingIndexedCue(
-                        startTimeMs = startMs,
-                        explicitDurationMs = durationMs,
-                    ),
-                )
+            if (hasCueTime && deferredCount > 0) {
+                for (i in 0 until deferredCount) {
+                    bufferForTrack(deferredTracks[i])?.add(cueTimeMs, deferredDurations[i])
+                }
             }
         }
 
@@ -1152,7 +1065,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
                     !track.commentary
             }
             .mapNotNull { track ->
-                pendingByTrack[track.number]
+                mapBuffers[track.number]
                     ?.size
                     ?.takeIf { it >= MIN_INDEXED_CUES }
             }
@@ -1162,117 +1075,300 @@ internal actual object EmbeddedSubtitleTimelineLoader {
             .takeIf { it.isNotEmpty() }
             ?.let { counts -> counts[counts.size / 2] }
 
-        return pendingByTrack.mapValues { (trackNumber, pending) ->
-            val sorted = pending
-                .sortedBy { it.startTimeMs }
-                .distinctBy { it.startTimeMs }
-
-            if (tracksByNumber[trackNumber]?.codecId.equals(MATROSKA_PGS_CODEC_ID, ignoreCase = true)) {
-                buildPgsIndexedTimeline(
-                    sorted = sorted,
-                    peerDialogueCueCount = peerDialogueCueCount,
+        val out = LinkedHashMap<Int, IndexedSubtitleTimeline>(mapBuffers.size * 2)
+        for ((trackNumber, buf) in mapBuffers) {
+            val uniqueSize = sortAndDeduplicateInPlace(buf)
+            val trackMeta = tracksByNumber[trackNumber]
+            if (trackMeta?.codecId.equals(MATROSKA_PGS_CODEC_ID, ignoreCase = true)) {
+                out[trackNumber] = buildPgsIndexedTimelinePrimitive(
+                    starts = buf.starts,
+                    durations = buf.durations,
+                    count = uniqueSize,
+                    peerDialogueCueCount = if (trackMeta?.forced == true) null else peerDialogueCueCount,
                 )
             } else {
-                buildDefaultIndexedTimeline(sorted)
+                out[trackNumber] = buildDefaultIndexedTimelinePrimitive(
+                    starts = buf.starts,
+                    durations = buf.durations,
+                    count = uniqueSize,
+                )
             }
         }
+        return out
+    }
+
+    private fun sortAndDeduplicateInPlace(buf: PrimitiveTrackCueBuffer): Int {
+        val n = buf.size
+        if (n <= 1) return n
+        val starts = buf.starts
+        val durations = buf.durations
+
+        var sorted = true
+        var strictlyAscending = true
+        for (i in 1 until n) {
+            val prev = starts[i - 1]
+            val cur = starts[i]
+            if (cur < prev) {
+                sorted = false
+                strictlyAscending = false
+                break
+            } else if (cur == prev) {
+                strictlyAscending = false
+            }
+        }
+        if (strictlyAscending) return n
+
+        if (!sorted) {
+            // Stable sort by startTimeMs via index permutation so first duplicate matches sortedBy.
+            val indices = Array(n) { it }
+            indices.sortWith(compareBy<Int> { starts[it] }.thenBy { it })
+            val newStarts = LongArray(n)
+            val newDurations = LongArray(n)
+            var outIdx = 0
+            var lastStart = Long.MIN_VALUE
+            for (k in 0 until n) {
+                val src = indices[k]
+                val s = starts[src]
+                if (outIdx == 0 || s != lastStart) {
+                    newStarts[outIdx] = s
+                    newDurations[outIdx] = durations[src]
+                    lastStart = s
+                    outIdx++
+                }
+            }
+            buf.starts = newStarts
+            buf.durations = newDurations
+            buf.size = outIdx
+            return outIdx
+        }
+
+        // Already sorted, just compact consecutive duplicate startTimeMs in-place.
+        var outIdx = 1
+        var lastStart = starts[0]
+        for (i in 1 until n) {
+            val s = starts[i]
+            if (s != lastStart) {
+                if (outIdx != i) {
+                    starts[outIdx] = s
+                    durations[outIdx] = durations[i]
+                }
+                lastStart = s
+                outIdx++
+            }
+        }
+        buf.size = outIdx
+        return outIdx
     }
 
     /**
-     * PGS commonly indexes both a visible display and the later clear display set. AutoSync only
-     * needs the resulting visibility interval, not the bitmap. Pair those events only when that
-     * interpretation is supported by peer text-track density (when available); otherwise preserve
-     * the original cue timeline. This keeps the fast O(n), zero-extra-I/O path conservative.
+     * PGS commonly indexes both a visible display set and a later clear display set, but real
+     * Blu-ray tracks also contain back-to-back dialogue transitions (no intervening clear) and
+     * rapid multi-object updates. Blind `index += 2` pairing inverts the rest of the film after a
+     * single unpaired event.
+     *
+     * Instead, split the timestamp sequence into runs separated by silent gaps exceeding
+     * [PGS_SILENCE_BOUNDARY_MS] (which are guaranteed clear -> next-display boundaries). Clean
+     * even-length runs pair directly; odd-length or anomalous runs use a tiny 2-state DP
+     * (OFF_SCREEN / ON_SCREEN) so back-to-back displays are handled without ever inverting phase.
      */
-    private fun buildPgsIndexedTimeline(
-        sorted: List<PendingIndexedCue>,
+    private fun buildPgsIndexedTimelinePrimitive(
+        starts: LongArray,
+        durations: LongArray,
+        count: Int,
         peerDialogueCueCount: Int?,
     ): IndexedSubtitleTimeline {
-        if (sorted.size < 2) {
-            return IndexedSubtitleTimeline(
-                cues = emptyList(),
-                estimatedEndStartsMs = emptySet(),
-            )
+        if (count < 2) return IndexedSubtitleTimeline(emptyList(), emptySet())
+
+        val pairedCount = count / 2
+        var plausibleExplicitCount = 0
+        for (i in 0 until count) {
+            if (durations[i] >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS) plausibleExplicitCount++
         }
+        // Only treat explicit durations as pre-paired cues when most carry dialogue-length durations
+        // (not 1-frame 41 ms muxer packet durations).
+        val hasPlausibleExplicitDurations = plausibleExplicitCount.toLong() * 4L >= count.toLong() * 3L
 
-        val pairedCount = sorted.size / 2
-        val explicitDurationCount = sorted.count { (it.explicitDurationMs ?: 0L) > 0L }
-        val shouldPair = if (peerDialogueCueCount != null) {
-            val rawDelta = if (sorted.size >= peerDialogueCueCount) {
-                sorted.size - peerDialogueCueCount
-            } else {
-                peerDialogueCueCount - sorted.size
-            }
-            val pairedDelta = if (pairedCount >= peerDialogueCueCount) {
-                pairedCount - peerDialogueCueCount
-            } else {
-                peerDialogueCueCount - pairedCount
-            }
-
-            // Require a material improvement, not a marginal count coincidence.
-            pairedDelta.toLong() * 3L <= rawDelta.toLong() * 2L
+        val shouldPair = if (peerDialogueCueCount != null && !hasPlausibleExplicitDurations) {
+            val rawDelta = kotlin.math.abs(count - peerDialogueCueCount).toLong()
+            val pairedDelta = kotlin.math.abs(pairedCount - peerDialogueCueCount).toLong()
+            pairedDelta * 3L <= rawDelta * 2L
         } else {
-            // With no peer text track, explicit durations on most entries are evidence that the
-            // index already represents visible cues rather than alternating display/clear events.
-            explicitDurationCount.toLong() * 4L < sorted.size.toLong() * 3L
+            !hasPlausibleExplicitDurations
         }
+        if (!shouldPair) return buildDefaultIndexedTimelinePrimitive(starts, durations, count)
 
-        if (!shouldPair) {
-            return buildDefaultIndexedTimeline(sorted)
-        }
-
-        val cues = ArrayList<SubtitleSyncCue>(pairedCount)
-        var index = 0
-        while (index + 1 < sorted.size) {
-            val display = sorted[index]
-            val clear = sorted[index + 1]
-            if (clear.startTimeMs > display.startTimeMs) {
-                val explicitEndMs = display.explicitDurationMs
-                    ?.takeIf { duration ->
-                        duration > 0L && display.startTimeMs <= Long.MAX_VALUE - duration
-                    }
-                    ?.let { duration -> display.startTimeMs + duration }
-                val endTimeMs = explicitEndMs
-                    ?.coerceAtMost(clear.startTimeMs)
-                    ?: clear.startTimeMs
-
-                if (endTimeMs > display.startTimeMs) {
-                    cues += SubtitleSyncCue(
-                        startTimeMs = display.startTimeMs,
-                        endTimeMs = endTimeMs,
-                        text = "",
-                    )
-                }
+        val cues = ArrayList<SubtitleSyncCue>(pairedCount + 16)
+        val estimatedEndStartsMs = HashSet<Long>()
+        var runStart = 0
+        while (runStart < count) {
+            var runEnd = runStart
+            while (runEnd + 1 < count && starts[runEnd + 1] - starts[runEnd] <= PGS_SILENCE_BOUNDARY_MS) {
+                runEnd++
             }
-            index += 2
+            emitPgsRunCues(starts, durations, runStart, runEnd, cues, estimatedEndStartsMs)
+            runStart = runEnd + 1
         }
-
         return IndexedSubtitleTimeline(
             cues = cues,
-            estimatedEndStartsMs = emptySet(),
+            estimatedEndStartsMs = if (estimatedEndStartsMs.isEmpty()) emptySet() else estimatedEndStartsMs,
         )
     }
 
-    private fun buildDefaultIndexedTimeline(
-        sorted: List<PendingIndexedCue>,
-    ): IndexedSubtitleTimeline {
-        val estimatedEndStartsMs = HashSet<Long>()
+    private fun emitPgsRunCues(
+        starts: LongArray,
+        durations: LongArray,
+        runStart: Int,
+        runEnd: Int,
+        outCues: MutableList<SubtitleSyncCue>,
+        outEstimatedStarts: MutableSet<Long>,
+    ) {
+        val len = runEnd - runStart + 1
+        if (len == 1) {
+            val s = starts[runStart]
+            val explicitDur = durations[runStart]
+            val dur = if (explicitDur >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS) {
+                explicitDur
+            } else {
+                outEstimatedStarts += s
+                LAST_MKV_CUE_ESTIMATED_DURATION_MS
+            }
+            outCues += SubtitleSyncCue(s, s + dur, "")
+            return
+        }
 
-        val cues = sorted.mapIndexed { index, cue ->
-            val durationMs = cue.explicitDurationMs ?: run {
-                estimatedEndStartsMs += cue.startTimeMs
-                val nextStartMs = sorted.getOrNull(index + 1)?.startTimeMs
-                if (nextStartMs != null && nextStartMs > cue.startTimeMs) {
-                    (nextStartMs - cue.startTimeMs)
+        // Fast path: clean even-length run where every (2k, 2k+1) pair is a normal display->clear.
+        if ((len and 1) == 0 && (0 until len step 2).all {
+                starts[runStart + it + 1] - starts[runStart + it] in PGS_MIN_DISPLAY_DURATION_MS..PGS_MAX_DISPLAY_DURATION_MS
+            }
+        ) {
+            var idx = runStart
+            while (idx < runEnd) {
+                val displayStart = starts[idx]
+                val clearStart = starts[idx + 1]
+                val explicitDur = durations[idx]
+                val endTimeMs = if (explicitDur >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS && displayStart <= Long.MAX_VALUE - explicitDur) {
+                    minOf(displayStart + explicitDur, clearStart)
+                } else {
+                    clearStart
+                }
+                if (endTimeMs > displayStart) outCues += SubtitleSyncCue(displayStart, endTimeMs, "")
+                idx += 2
+            }
+            return
+        }
+
+        // General path: 2-state DP (OFF_SCREEN / ON_SCREEN) handles back-to-back displays without
+        // clears and rapid stacked-object updates without inverting phase for the rest of the film.
+        val costOff = DoubleArray(len) { Double.POSITIVE_INFINITY }
+        val costOn = DoubleArray(len) { Double.POSITIVE_INFINITY }
+        val prevOffFromOn = IntArray(len) { -1 }
+        val prevOnReplace = BooleanArray(len)
+        costOn[0] = 0.0
+
+        for (k in 1 until len) {
+            val dt = starts[runStart + k] - starts[runStart + k - 1]
+            val durPenalty = pgsDurationPenalty(dt)
+            if (costOn[k - 1].isFinite() && dt <= PGS_MAX_DISPLAY_DURATION_MS) {
+                val c = costOn[k - 1] + durPenalty
+                if (c < costOff[k]) { costOff[k] = c; prevOffFromOn[k] = k - 1 }
+            }
+            if (k >= 2 && costOn[k - 2].isFinite()) {
+                val dtUpdate = starts[runStart + k - 1] - starts[runStart + k - 2]
+                val dtTotal = starts[runStart + k] - starts[runStart + k - 2]
+                if (dtUpdate < 300L && dtTotal in PGS_MIN_DISPLAY_DURATION_MS..PGS_MAX_DISPLAY_DURATION_MS) {
+                    val c = costOn[k - 2] + 0.6 + pgsDurationPenalty(dtTotal)
+                    if (c < costOff[k]) { costOff[k] = c; prevOffFromOn[k] = k - 2 }
+                }
+            }
+            if (k < len - 1) {
+                if (costOff[k - 1].isFinite()) {
+                    val c = costOff[k - 1] + if (dt < 40L) 0.4 else 0.0
+                    if (c < costOn[k]) { costOn[k] = c; prevOnReplace[k] = false }
+                }
+                if (costOn[k - 1].isFinite() && dt <= PGS_MAX_DISPLAY_DURATION_MS) {
+                    val c = costOn[k - 1] + 1.15 + durPenalty
+                    if (c < costOn[k]) { costOn[k] = c; prevOnReplace[k] = true }
+                }
+            }
+        }
+
+        if (!costOff[len - 1].isFinite()) {
+            for (k in 0 until len - 1) {
+                val s = starts[runStart + k]
+                val e = minOf(starts[runStart + k + 1], s + MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS)
+                if (e > s) outCues += SubtitleSyncCue(s, e, "")
+            }
+            return
+        }
+
+        val runCues = ArrayList<SubtitleSyncCue>(len / 2 + 2)
+        var k = len - 1
+        var stateOff = true
+        while (k > 0) {
+            if (stateOff) {
+                val displayK = prevOffFromOn[k]
+                if (displayK < 0) break
+                val s = starts[runStart + displayK]
+                val e = starts[runStart + k]
+                if (e > s) runCues += SubtitleSyncCue(s, e, "")
+                k = displayK
+                stateOff = false
+            } else if (prevOnReplace[k]) {
+                val s = starts[runStart + k - 1]
+                val e = starts[runStart + k]
+                if (e > s) runCues += SubtitleSyncCue(s, e, "")
+                k--
+            } else {
+                k--
+                stateOff = true
+            }
+        }
+        runCues.reverse()
+        outCues.addAll(runCues)
+    }
+
+    private fun pgsDurationPenalty(durationMs: Long): Double = when {
+        durationMs < 150L -> 2.5
+        durationMs < 350L -> 0.5
+        durationMs <= 6_500L -> 0.0
+        durationMs <= 8_500L -> 0.35
+        else -> 1.0
+    }
+
+    private fun buildDefaultIndexedTimelinePrimitive(
+        starts: LongArray,
+        durations: LongArray,
+        count: Int,
+    ): IndexedSubtitleTimeline {
+        var estimatedCount = 0
+        for (i in 0 until count) {
+            if (durations[i] <= 0L) estimatedCount++
+        }
+        val estimatedEndStartsMs: Set<Long> = if (estimatedCount == 0) {
+            emptySet()
+        } else {
+            HashSet<Long>((estimatedCount * 4) / 3 + 2)
+        }
+        val estimatedMutable = estimatedEndStartsMs as? HashSet<Long>
+        val cues = ArrayList<SubtitleSyncCue>(count)
+        for (index in 0 until count) {
+            val startMs = starts[index]
+            val explicit = durations[index]
+            val durationMs = if (explicit > 0L) {
+                explicit
+            } else {
+                estimatedMutable?.add(startMs)
+                if (index + 1 < count && starts[index + 1] > startMs) {
+                    (starts[index + 1] - startMs)
                         .coerceAtMost(MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS)
                         .coerceAtLeast(1L)
                 } else {
                     LAST_MKV_CUE_ESTIMATED_DURATION_MS
                 }
             }
-            SubtitleSyncCue(
-                startTimeMs = cue.startTimeMs,
-                endTimeMs = cue.startTimeMs + durationMs,
+            cues += SubtitleSyncCue(
+                startTimeMs = startMs,
+                endTimeMs = startMs + durationMs,
                 text = "",
             )
         }
@@ -1283,9 +1379,72 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         )
     }
 
-    private fun isMatroskaAssCodec(codecId: String?): Boolean =
+    private inline fun forEachEbmlChild(
+        bytes: ByteArray,
+        start: Int,
+        end: Int,
+        maxCount: Int = Int.MAX_VALUE,
+        onElement: (id: Long, dataStart: Int, dataEnd: Int) -> Unit,
+    ) {
+        var pos = start
+        var count = 0
+        while (pos < end && count++ < maxCount) {
+            val idLen = vintLengthInt(bytes[pos].toInt() and 0xFF)
+            if (idLen <= 0 || idLen > 4 || pos + idLen >= end) break
+            val id = readRawId(bytes, pos, idLen)
+            val sizeOff = pos + idLen
+            val sizeLen = vintLengthInt(bytes[sizeOff].toInt() and 0xFF)
+            if (sizeLen <= 0 || sizeLen > 8 || sizeOff + sizeLen > end) break
+            val size = readVintSize(bytes, sizeOff, sizeLen)
+            if (size < 0L || size > Int.MAX_VALUE) break
+            val dataStart = sizeOff + sizeLen
+            val elemEndLong = dataStart.toLong() + size
+            if (elemEndLong > end.toLong()) break
+            val elemEnd = elemEndLong.toInt()
+            if (elemEnd <= pos) break
+            pos = elemEnd
+            onElement(id, dataStart, elemEnd)
+        }
+    }
+
+    private fun vintLengthInt(firstByte: Int): Int {
+        if (firstByte == 0) return 0
+        return firstByte.countLeadingZeroBits() - 23
+    }
+
+    private fun readRawId(bytes: ByteArray, offset: Int, idLength: Int): Long {
+        var id = 0L
+        for (i in 0 until idLength) {
+            id = (id shl 8) or (bytes[offset + i].toLong() and 0xFFL)
+        }
+        return id
+    }
+
+    private fun readVintSize(bytes: ByteArray, offset: Int, sizeLength: Int): Long {
+        val markerMask = 1 shl (8 - sizeLength)
+        var sizeValue = (bytes[offset].toInt() and (markerMask - 1)).toLong()
+        for (i in 1 until sizeLength) {
+            sizeValue = (sizeValue shl 8) or (bytes[offset + i].toLong() and 0xFFL)
+        }
+        val unknownValue = (1L shl (7 * sizeLength)) - 1L
+        return if (sizeValue == unknownValue) -1L else sizeValue
+    }
+
+    private fun readUnsignedInline(bytes: ByteArray, offset: Int, size: Int): Long {
+        if (size == 0) return if (offset in 0..bytes.size) 0L else -1L
+        if (size !in 1..8 || offset + size > bytes.size) return -1L
+        var value = 0L
+        for (i in offset until offset + size) {
+            value = (value shl 8) or (bytes[i].toLong() and 0xFFL)
+        }
+        return value
+    }
+
+    actual fun isMatroskaAssCodec(codecId: String?): Boolean =
         codecId.equals(MATROSKA_ASS_CODEC_ID, ignoreCase = true) ||
-            codecId.equals(MATROSKA_SSA_CODEC_ID, ignoreCase = true)
+            codecId.equals(MATROSKA_SSA_CODEC_ID, ignoreCase = true) ||
+            codecId.equals(MATROSKA_LEGACY_ASS_CODEC_ID, ignoreCase = true) ||
+            codecId.equals(MATROSKA_LEGACY_SSA_CODEC_ID, ignoreCase = true)
 
     private fun buildFallbackTrackLabel(track: MatroskaSubtitleTrack): String {
         val language = track.languageIetf?.takeIf { it.isNotBlank() }
@@ -1342,46 +1501,71 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         expectedId: Long,
         maxElementBytes: Int,
         stats: RangeStats,
+        totalLength: Long? = null,
     ): ByteArray? {
         if (absolutePosition < 0L) return null
-        val headerProbe = fetchRange(
+        val budgetInt = stats.remainingByteBudget().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        if (budgetInt <= 0) return null
+
+        val remainingToEof = totalLength?.minus(absolutePosition)?.takeIf { it > 0L }
+        val probeLength = when {
+            expectedId == ID_CUES && remainingToEof != null &&
+                remainingToEof <= MAX_CUES_DIRECT_FETCH_BYTES.toLong() ->
+                minOf(remainingToEof.toInt(), maxElementBytes, budgetInt)
+            expectedId == ID_CUES ->
+                minOf(CUES_FALLBACK_PROBE_BYTES, maxElementBytes, budgetInt)
+            remainingToEof != null && remainingToEof <= METADATA_ELEMENT_PROBE_BYTES.toLong() ->
+                minOf(remainingToEof.toInt(), maxElementBytes, budgetInt)
+            else ->
+                minOf(METADATA_ELEMENT_PROBE_BYTES, maxElementBytes, budgetInt)
+        }.coerceAtLeast(minOf(HEADER_PROBE_BYTES, budgetInt))
+
+        val probe = fetchRange(
             sourceUrl = sourceUrl,
             sourceHeaders = sourceHeaders,
             start = absolutePosition,
-            length = HEADER_PROBE_BYTES,
+            length = probeLength,
             requirePartialContent = absolutePosition > 0L,
             stats = stats,
         ) ?: return null
-        val header = readElement(headerProbe.bytes, 0, headerProbe.bytes.size) ?: return null
+        val header = readElement(probe.bytes, 0, probe.bytes.size) ?: return null
         if (header.id != expectedId || header.size == null) return null
         val totalSize = header.headerSize.toLong() + header.size
-        if (totalSize <= 0L) return null
-        if (totalSize > maxElementBytes.toLong()) {
-            return null
-        }
-        if (totalSize > stats.remainingByteBudget()) {
-            return null
-        }
-        if (totalSize <= headerProbe.bytes.size) {
-            return if (totalSize == headerProbe.bytes.size.toLong()) {
-                headerProbe.bytes
+        if (totalSize <= 0L || totalSize > maxElementBytes.toLong()) return null
+
+        val totalSizeInt = totalSize.toInt()
+        if (totalSizeInt <= probe.bytes.size) {
+            return if (totalSizeInt == probe.bytes.size) {
+                probe.bytes
             } else {
-                // At most HEADER_PROBE_BYTES (64 B), so this tiny trim is intentionally harmless.
-                headerProbe.bytes.copyOf(totalSize.toInt())
+                probe.bytes.copyOf(totalSizeInt)
             }
         }
 
-        // The large element is read directly into one exact-size array. Avoid ByteArrayOutputStream
-        // and a second copy, which matters for a multi-megabyte Cues index.
-        return fetchRange(
-            sourceUrl = sourceUrl,
-            sourceHeaders = sourceHeaders,
-            start = absolutePosition,
-            length = totalSize.toInt(),
-            requirePartialContent = absolutePosition > 0L,
-            stats = stats,
-            requireExactLength = true,
-        )?.bytes
+        val remaining = totalSizeInt - probe.bytes.size
+        if (remaining.toLong() > stats.remainingByteBudget()) return null
+
+        // Fetch only the unread tail so we never re-download the initial chunk. Looping handles
+        // proxies/CDNs that cap individual 206 range responses; normal servers finish in 1 pass.
+        val combined = ByteArray(totalSizeInt)
+        probe.bytes.copyInto(combined, 0, 0, probe.bytes.size)
+        var filled = probe.bytes.size
+        while (filled < totalSizeInt) {
+            val chunk = fetchRange(
+                sourceUrl = sourceUrl,
+                sourceHeaders = sourceHeaders,
+                start = absolutePosition + filled.toLong(),
+                length = totalSizeInt - filled,
+                requirePartialContent = true,
+                stats = stats,
+                requireExactLength = false,
+            )?.bytes ?: return null
+            if (chunk.isEmpty()) return null
+            val copyLen = minOf(chunk.size, totalSizeInt - filled)
+            chunk.copyInto(combined, filled, 0, copyLen)
+            filled += copyLen
+        }
+        return combined
     }
 
     private suspend fun fetchRange(
@@ -1398,137 +1582,91 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         val end = start + length - 1L
         if (end < start) return null
 
-        val requestBuilder = Request.Builder()
-            .url(sourceUrl)
-            .header("Range", "bytes=$start-$end")
-            .header("Accept-Encoding", "identity")
-
+        val requestHeaders = LinkedHashMap<String, String>()
         sourceHeaders.forEach { (name, value) ->
             if (!name.equals("Range", ignoreCase = true) &&
                 !name.equals("Accept-Encoding", ignoreCase = true) &&
                 !name.equals("Content-Length", ignoreCase = true) &&
                 !name.equals("Host", ignoreCase = true)
             ) {
-                requestBuilder.header(name, value)
+                requestHeaders[name] = value
             }
         }
+        requestHeaders["Range"] = "bytes=$start-$end"
+        requestHeaders["Accept-Encoding"] = "identity"
 
         val remainingBudgetMs = stats.remainingBudgetMs()
         if (remainingBudgetMs <= 0L) return null
 
         stats.requests++
-        val call = httpClient.newCall(requestBuilder.build())
-        call.timeout().timeout(
-            minOf(remainingBudgetMs.coerceAtLeast(1L), 5_000L),
-            TimeUnit.MILLISECONDS,
-        )
-
-        return suspendCancellableCoroutine { continuation ->
-            // OkHttp's async API lets structured coroutine cancellation interrupt DNS/connect/
-            // headers/body reads immediately instead of waiting for blocking execute() to return.
-            continuation.invokeOnCancellation {
-                call.cancel()
-            }
-
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(call: Call, error: java.io.IOException) {
-                        if (!continuation.isActive) return
-                        if (call.isCanceled()) {
-                            continuation.resumeWith(
-                                Result.failure(
-                                    CancellationException(
-                                        "Cancelled embedded index HTTP request",
-                                    ).also { it.initCause(error) },
-                                ),
-                            )
-                        } else {
-                            continuation.resumeWith(Result.failure(error))
-                        }
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        if (!continuation.isActive) {
-                            response.close()
-                            return
-                        }
-
-                        try {
-                            val result = response.use { current ->
-                                if (!current.isSuccessful) return@use null
-                                if (requirePartialContent && current.code != 206) return@use null
-                                if (start > 0L && current.code != 206) return@use null
-
-                                val contentRange = parseContentRange(
-                                    current.header("Content-Range"),
-                                )
-                                if (current.code == 206) {
-                                    val parsedRange = contentRange ?: return@use null
-                                    if (parsedRange.start != start) return@use null
-                                }
-
-                                val body = current.body ?: return@use null
-                                val input = body.byteStream()
-                                val bytes = ByteArray(length)
-                                var offset = 0
-                                while (offset < length) {
-                                    if (
-                                        stats.remainingBudgetMs() <= 0L ||
-                                        stats.remainingByteBudget() <= 0L
-                                    ) {
-                                        return@use null
-                                    }
-                                    val allowedRead = minOf(
-                                        length - offset,
-                                        stats.remainingByteBudget()
-                                            .coerceAtMost(Int.MAX_VALUE.toLong())
-                                            .toInt(),
-                                    )
-                                    if (allowedRead <= 0) return@use null
-                                    val read = input.read(bytes, offset, allowedRead)
-                                    if (read < 0) break
-                                    if (read == 0) continue
-                                    offset += read
-                                    stats.bytesDownloaded += read.toLong()
-                                }
-                                if (offset == 0) return@use null
-                                if (requireExactLength && offset != length) return@use null
-
-                                val returnedBytes =
-                                    if (offset == length) bytes else bytes.copyOf(offset)
-                                val totalLength = contentRange?.total
-                                    ?: if (current.code == 200) {
-                                        current.header("Content-Length")?.toLongOrNull()
-                                    } else {
-                                        null
-                                    }
-                                RangeResponse(
-                                    bytes = returnedBytes,
-                                    totalLength = totalLength,
-                                )
-                            }
-
-                            if (continuation.isActive) {
-                                continuation.resumeWith(Result.success(result))
-                            }
-                        } catch (error: Throwable) {
-                            if (!continuation.isActive) return
-                            if (call.isCanceled() && error !is CancellationException) {
-                                continuation.resumeWith(
-                                    Result.failure(
-                                        CancellationException(
-                                            "Cancelled embedded index HTTP request",
-                                        ).also { it.initCause(error) },
-                                    ),
-                                )
-                            } else {
-                                continuation.resumeWith(Result.failure(error))
-                            }
-                        }
-                    }
-                },
+        return autoSyncHttpGet(
+            url = sourceUrl,
+            headers = requestHeaders,
+            kind = AutoSyncHttpClientKind.CONTAINER_INDEX,
+            timeoutMs = minOf(remainingBudgetMs.coerceAtLeast(1L), 5_000L),
+        ) { current ->
+            readRangeResponse(
+                current = current,
+                start = start,
+                length = length,
+                requirePartialContent = requirePartialContent,
+                requireExactLength = requireExactLength,
+                stats = stats,
             )
         }
+    }
+
+    private suspend fun readRangeResponse(
+        current: AutoSyncHttpResponse,
+        start: Long,
+        length: Int,
+        requirePartialContent: Boolean,
+        requireExactLength: Boolean,
+        stats: RangeStats,
+    ): RangeResponse? {
+        if (current.status !in 200..299) return null
+        if (requirePartialContent && current.status != 206) return null
+        if (start > 0L && current.status != 206) return null
+
+        val contentRange = parseContentRange(current.header("Content-Range"))
+        if (current.status == 206) {
+            val parsedRange = contentRange ?: return null
+            if (parsedRange.start != start) return null
+        }
+
+        val bytes = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            if (stats.remainingBudgetMs() <= 0L || stats.remainingByteBudget() <= 0L) {
+                return null
+            }
+            val allowedRead = minOf(
+                length - offset,
+                stats.remainingByteBudget()
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt(),
+            )
+            if (allowedRead <= 0) return null
+            val read = current.body.read(bytes, offset, allowedRead)
+            if (read < 0) break
+            if (read == 0) continue
+            offset += read
+            stats.bytesDownloaded += read.toLong()
+        }
+        if (offset == 0) return null
+        if (requireExactLength && offset != length) return null
+
+        val returnedBytes = if (offset == length) bytes else bytes.copyOf(offset)
+        val totalLength = contentRange?.total
+            ?: if (current.status == 200) {
+                current.header("Content-Length")?.toLongOrNull()
+            } else {
+                null
+            }
+        return RangeResponse(
+            bytes = returnedBytes,
+            totalLength = totalLength,
+        )
     }
 
     private fun parseContentRange(value: String?): ContentRange? {
@@ -1628,6 +1766,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
 
     private fun readUnsigned(bytes: ByteArray, element: EbmlElement): Long? {
         val size = element.size ?: return null
+        if (size == 0L) return if (element.dataStart in 0..bytes.size) 0L else null
         if (size !in 1L..8L) return null
         val end = element.dataStart + size.toInt()
         if (end > bytes.size) return null
@@ -1655,28 +1794,19 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         if (size < 0L || size > Int.MAX_VALUE) return null
         val end = element.dataStart + size.toInt()
         if (end > bytes.size) return null
-        return bytes.copyOfRange(element.dataStart, end)
-            .toString(Charsets.UTF_8)
+        return bytes.decodeToString(element.dataStart, end)
             .trimEnd('\u0000')
     }
 
     private data class Mp4BoxLocation(
         val position: Long,
         val size: Long,
+        val prefetchedBytes: ByteArray? = null,
     )
 
     private data class Mp4BoxHeader(
         val type: Int,
         val size: Long,
-        val headerSize: Int,
-    ) {
-        fun dataStart(boxStart: Int): Int = boxStart + headerSize
-    }
-
-    private data class Mp4ChildRange(
-        val start: Int,
-        val dataStart: Int,
-        val end: Int,
         val headerSize: Int,
     )
 
@@ -1698,7 +1828,7 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         val maxRequests: Int,
     ) {
         fun remainingBudgetMs(): Long =
-            ((deadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+            ((deadlineNs - autoSyncNanoTime()) / 1_000_000L).coerceAtLeast(0L)
 
         fun remainingByteBudget(): Long =
             (maxBytes - bytesDownloaded).coerceAtLeast(0L)
@@ -1751,16 +1881,6 @@ internal actual object EmbeddedSubtitleTimelineLoader {
         val visualImpaired: Boolean,
         val textDescriptions: Boolean,
         val commentary: Boolean,
-    )
-
-    private data class CueTrackPosition(
-        val trackNumber: Int,
-        val durationTicks: Long?,
-    )
-
-    private data class PendingIndexedCue(
-        val startTimeMs: Long,
-        val explicitDurationMs: Long?,
     )
 
     private data class IndexedSubtitleTimeline(

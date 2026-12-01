@@ -56,6 +56,7 @@ import com.nuvio.app.core.ui.glass.ambientLiquidGlass
 import com.nuvio.app.core.ui.glass.isAmbientLiquidGlassActive
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
+import com.nuvio.app.features.usenet.isLabelBadge
 
 internal val LocalStreamHighlight = staticCompositionLocalOf<(StreamItem) -> String?> { { null } }
 
@@ -107,7 +108,9 @@ internal fun StreamCard(
     }
     val cardShape = RoundedCornerShape(12.dp)
     val badgeImages = stream.badges.filter { it.imageURL.isNotBlank() }
-    val hasBadges = badgeImages.isNotEmpty() || (showFileSizeBadges && stream.behaviorHints.videoSize != null)
+    val labelBadges = stream.badges.filter { it.isLabelBadge() }
+    val hasBadges = badgeImages.isNotEmpty() || labelBadges.isNotEmpty() ||
+        (showFileSizeBadges && stream.behaviorHints.videoSize != null)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -164,6 +167,7 @@ internal fun StreamCard(
             if (hasBadges && badgePlacement == StreamBadgePlacement.TOP) {
                 StreamCardBadgeRow(
                     badgeImages = badgeImages,
+                    labelBadges = labelBadges,
                     stream = stream,
                     showFileSizeBadges = showFileSizeBadges,
                 )
@@ -214,6 +218,7 @@ internal fun StreamCard(
                 Spacer(modifier = Modifier.height(5.dp))
                 StreamCardBadgeRow(
                     badgeImages = badgeImages,
+                    labelBadges = labelBadges,
                     stream = stream,
                     showFileSizeBadges = showFileSizeBadges,
                 )
@@ -228,7 +233,7 @@ internal fun StreamCard(
                 if (!stream.addonLogo.isNullOrBlank()) {
                     AsyncImage(
                         model = stream.addonLogo,
-                        contentDescription = stream.addonName,
+                        contentDescription = stream.displayAddonName(),
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(6.dp)),
@@ -237,7 +242,7 @@ internal fun StreamCard(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = stream.addonName,
+                    text = stream.displayAddonName(),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, shadow = streamGlassTextShadow()),
                     color = Color.White,
                     maxLines = 1,
@@ -267,6 +272,7 @@ internal fun StreamCardSkeleton(modifier: Modifier = Modifier) {
 @Composable
 private fun StreamCardBadgeRow(
     badgeImages: List<StreamBadge>,
+    labelBadges: List<StreamBadge>,
     stream: StreamItem,
     showFileSizeBadges: Boolean,
     modifier: Modifier = Modifier,
@@ -276,6 +282,9 @@ private fun StreamCardBadgeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        labelBadges.forEach { badge ->
+            StreamLabelBadge(badge = badge)
+        }
         badgeImages.forEach { badge ->
             StreamBadgeImage(badge = badge)
         }

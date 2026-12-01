@@ -2521,8 +2521,6 @@
 <string name="subtitle_reset_appearance">Đặt lại giao diện</string>
 <string name="offline_banner_saved_data">Ngoại tuyến: đang hiển thị dữ liệu đã lưu</string>
 
-<string name="collections_editor_source_count">%1$d nguồn · %2$s</string>
-<string name="collections_folder_count">%1$d thư mục</string>
 <string name="settings_continue_watching_click_action_title">Khi chọn</string>
 <string name="settings_continue_watching_click_action_description">Mở gì khi bạn chọn một mục trong danh sách Tiếp tục xem</string>
 <string name="settings_continue_watching_click_action_stream">Mở luồng phát</string>
@@ -2548,4 +2546,34 @@
 <string name="player_error_stream_blocked">Nguồn phát bị chặn hoặc bị hạn chế. Vui lòng thử một nguồn khác.</string>
 <string name="player_error_source_invalid_content">Lỗi nguồn: Nguồn phát trả về nội dung không hợp lệ hoặc không thể phát. Liên kết có thể đã hết hạn hoặc máy chủ đã trả về trang lỗi thay vì video.\n\nVui lòng thử một nguồn khác. [%1$s]</string>
 <string name="player_error_unsupported_format">Luồng phát này sử dụng định dạng mà thiết bị của bạn có thể không hỗ trợ. Vui lòng thử một nguồn khác. [%1$s]</string>
+
+    <string name="addons_tracking_consent_title">Tiện ích theo dõi</string>
+    <string name="addons_tracking_consent_body">%1$s là một tiện ích theo dõi. Nuvio sẽ gửi cho tiện ích này hoạt động của bạn: những gì bạn phát, tạm dừng và dừng kèm vị trí phát lại, nội dung bạn thêm vào hoặc xóa khỏi thư viện và nội dung bạn đánh dấu đã xem hoặc chưa xem. Dữ liệu này sẽ rời khỏi Nuvio và được xử lý bởi nhà phát triển tiện ích cùng dịch vụ mà nó kết nối.</string>
+    <string name="addons_tracking_consent_checkbox">Tôi đồng ý chia sẻ hoạt động xem và thư viện với tiện ích này</string>
+    <string name="downloads_delete_message">Thao tác này giải phóng %1$s trên thiết bị</string>
+    <string name="downloads_delete_title">Xóa %1$s?</string>
+    <string name="downloads_downloading_count">%1$d đang tải xuống</string>
+    <string name="downloads_empty_message">Nhấn giữ một luồng rồi chọn Tải xuống tệp để xem ngoại tuyến.</string>
+    <string name="downloads_pause_all">Tạm dừng tất cả</string>
+    <string name="downloads_resume_all">Tiếp tục tất cả</string>
+    <string name="downloads_section_downloaded">Đã tải xuống</string>
+    <string name="downloads_speed">%1$s/s</string>
+    <string name="downloads_watched_count">%1$d đã xem</string>
+    <plurals name="downloads_episodes">
+        <item quantity="one">%1$d tập</item>
+        <item quantity="other">%1$d tập</item>
+    </plurals>
+    <plurals name="downloads_titles">
+        <item quantity="one">%1$d nội dung</item>
+        <item quantity="other">%1$d nội dung</item>
+    </plurals>
+    <string name="library_filter_genre">Thể loại</string>
+    <string name="library_filter_watched">Đã xem</string>
+    <string name="library_filter_year">Năm</string>
+    <string name="library_type_all">Tất cả</string>
+    <string name="library_watched_filter_all">Tất cả</string>
+    <string name="library_watched_filter_watched">Đã xem</string>
+    <string name="library_watched_filter_unwatched">Chưa xem</string>
+    <string name="subtitle_customize_ass">Tùy chỉnh kiểu ASS/SSA</string>
+    <string name="subtitle_outline_width">Độ rộng viền</string>
 </resources>

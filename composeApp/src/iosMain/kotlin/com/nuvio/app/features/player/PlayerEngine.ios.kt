@@ -87,7 +87,8 @@ actual fun PlatformPlayerSurface(
     val latestPlayerSettings = rememberUpdatedState(playerSettings)
     val experimentalSinglePrimaryPictureInPictureEnabled =
         IosExperimentalPictureInPictureSettingsStorage.loadSinglePrimaryRendererEnabled()
-    var subtitleText by remember(sourceUrl) { mutableStateOf("") }
+    var subtitleText by remember { mutableStateOf("") }
+    LaunchedEffect(sourceUrl) { subtitleText = "" }
     var subtitleStyle by remember { mutableStateOf(SubtitleStyleState.DEFAULT) }
 
     LaunchedEffect(Unit) {
@@ -236,8 +237,12 @@ actual fun PlatformPlayerSurface(
             override fun setLoudnessGainDb(gainDb: Double) {
                 bridge.setLoudnessGainDb(gainDb)
             }
+            private var cachedAudioTracks: List<AudioTrack>? = null
+            private var cachedAudioGeneration = Long.MIN_VALUE
 
             override fun getAudioTracks(): List<AudioTrack> {
+                val generation = bridge.getTracksGeneration()
+                cachedAudioTracks?.let { if (generation == cachedAudioGeneration && generation >= 0) return it }
                 val count = bridge.getAudioTrackCount()
                 val tracks = (0 until count).map { i ->
                     AudioTrack(
@@ -254,6 +259,8 @@ actual fun PlatformPlayerSurface(
                     lastLoggedAudioTracks = tracksLog
                     InAppLogger.debug("Player/iOS", tracksLog)
                 }
+                cachedAudioTracks = tracks
+                cachedAudioGeneration = generation
                 return tracks
             }
 
@@ -274,6 +281,7 @@ actual fun PlatformPlayerSurface(
                             language = trackLanguage,
                             trackId = trackId,
                         ),
+                        formatBadge = subtitleFormatBadgeForCodec(bridge.getSubtitleTrackCodec(i)),
                     )
                 }
                 Logger.d(TAG) { "getSubtitleTracks: found ${tracks.size} tracks" }
@@ -436,6 +444,9 @@ actual fun PlatformPlayerSurface(
             override fun audioCaptureFailureReason(): String {
                 return bridge.getAudioCaptureFailureReason()
             }
+            override val supportsAssStyleCustomization = true
+
+            override val rendersAssNatively = true
 
             override fun applySubtitleStyle(style: SubtitleStyleState) {
                 InAppLogger.debug(
@@ -454,6 +465,8 @@ actual fun PlatformPlayerSurface(
                     stripSdh = style.stripSdh,
                     styledOverlay = style.requiresComposeStyledOverlay,
                     outlineBlur = style.mpvNativeOutlineBlurLevel,
+                    customizeAss = style.appearance.customizeAss,
+                    assScale = style.assScale,
                 )
             }
 
@@ -497,6 +510,17 @@ actual fun PlatformPlayerSurface(
             )
         } else {
             bridge.applyIosVideoOutputSettings(latestPlayerSettings.value)
+            val playbackDrm = PlaybackDrmRegistry.forUrl(sourceUrl)
+            if (playbackDrm != null) {
+                InAppLogger.info("Player/iOS", "drm=${playbackDrm.logDescription}")
+                if (playbackDrm.isUnsupportedByMpv()) {
+                    InAppLogger.warn(
+                        "Player/iOS",
+                        "mpv only decrypts ClearKey keys from the playlist; this channel needs a license server",
+                    )
+                }
+            }
+            bridge.setDemuxerLavfOptions(playbackDrm.mpvDemuxerLavfOptions())
             bridge.loadFileWithAudio(
                 videoUrl = sourceUrl,
                 audioUrl = sourceAudioUrl,
@@ -543,11 +567,11 @@ actual fun PlatformPlayerSurface(
         bridge.applyIosVideoOutputSettings(playerSettings)
     }
 
-    val nightModeActive = playerSettings.nightModeActive
-    LaunchedEffect(bridge, nightModeActive) {
+    val nightMode = playerSettings.effectiveNightMode
+    LaunchedEffect(bridge, nightMode) {
         bridge.setNightMode(
-            enabled = nightModeActive,
-            filter = PlayerNightMode.MPV_FILTER,
+            enabled = nightMode != NightMode.OFF,
+            filter = PlayerNightMode.mpvFilter(nightMode),
             label = PlayerNightMode.MPV_FILTER_LABEL,
         )
     }
@@ -726,7 +750,8 @@ actual fun PlatformPlayerSurface(
             },
             interactive = false,
         )
-        StyledSubtitleOverlay(subtitleText, subtitleStyle)
+        val subtitleCues = remember(subtitleText) { parseMpvSubtitleText(subtitleText) }
+        StyledSubtitleOverlay(subtitleCues, subtitleStyle)
         
         if (useNativeController) {
             var isPlayingLocal by remember { mutableStateOf(playWhenReady) }

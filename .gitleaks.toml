@@ -4,9 +4,10 @@ title = "Nuvio secret scan"
 useDefault = true
 
 [allowlist]
-description = "Known test fixtures only. Do not add a production path here."
+description = "Known test fixtures only. Do not add a production path here. LiveTvM3uDrmTest is a synthetic ClearKey vector, not a credential."
 paths = [
   '''(^|/)docs/sync/test-vectors/''',
   '''(^|/)iosApp/DiagnosticsRedactorTests\.swift$''',
   '''(^|/)composeApp/src/commonTest/kotlin/com/nuvio/app/features/analysis/ChapterSkipPriorityTest\.kt$''',
+  '''(^|/)composeApp/src/commonTest/kotlin/com/nuvio/app/features/livetv/LiveTvM3uDrmTest\.kt$''',
 ]

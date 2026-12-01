@@ -12,4 +12,5 @@ internal expect fun NuvioAsyncImage(
     contentScale: ContentScale = ContentScale.Crop,
     animateIfPossible: Boolean = false,
     crossfade: Boolean = true,
+    fallbackImageUrl: String? = null,
 )

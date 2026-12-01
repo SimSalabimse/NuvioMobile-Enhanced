@@ -265,6 +265,14 @@ internal fun AppGate(
         profileSelectionTransitionActive = true
     }
 
+    fun afterProfilePreload(profile: NuvioProfile, select: () -> Unit) {
+        gateScope.launch {
+            ProfileRepository.preload(profile.profileIndex)
+            if (transitioningProfile?.profileIndex != profile.profileIndex) return@launch
+            select()
+        }
+    }
+
     LaunchedEffect(profileSelectionTransitionActive) {
         if (!profileSelectionTransitionActive) return@LaunchedEffect
         val minDuration = if (profileTransitionOrigin != null) {
@@ -356,11 +364,13 @@ internal fun AppGate(
             autoSkipProfileSelection = false
             beginProfileTransition(profile)
             skipProfileSelectionEnterAnimation = true
-            appGateController.beginContentReload()
-            ProfileRepository.selectProfile(profile.profileIndex)
-            SyncManager.pullAllForProfile(profile.profileIndex)
-            gateScreen = AppGateScreen.Main.name
-            onActivate?.invoke(AppScreenTab.Home)
+            afterProfilePreload(profile) {
+                appGateController.beginContentReload()
+                ProfileRepository.selectProfile(profile.profileIndex)
+                SyncManager.pullAllForProfile(profile.profileIndex)
+                gateScreen = AppGateScreen.Main.name
+                onActivate?.invoke(AppScreenTab.Home)
+            }
         }
     }
 
@@ -777,13 +787,15 @@ internal fun AppGate(
                         ) {
                             beginProfileTransition(profile, tapCenter)
                             skipProfileSelectionEnterAnimation = false
-                            selectProfile(
-                                profile = profile,
-                                sync = authState is AuthState.Authenticated,
-                            )
-                            gateScreen = AppGateScreen.Main.name
-                            if (!renderMainContent) {
-                                onActivate?.invoke(AppScreenTab.Home)
+                            afterProfilePreload(profile) {
+                                selectProfile(
+                                    profile = profile,
+                                    sync = authState is AuthState.Authenticated,
+                                )
+                                gateScreen = AppGateScreen.Main.name
+                                if (!renderMainContent) {
+                                    onActivate?.invoke(AppScreenTab.Home)
+                                }
                             }
                         }
                     },
@@ -823,7 +835,7 @@ internal fun AppGate(
                 androidx.compose.animation.AnimatedVisibility(
                     visible = profileSelectionTransitionActive,
                     enter = fadeIn(tween(180)),
-                    exit = fadeOut(tween(180)),
+                    exit = fadeOut(tween(450)),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     AppLoadingContent(

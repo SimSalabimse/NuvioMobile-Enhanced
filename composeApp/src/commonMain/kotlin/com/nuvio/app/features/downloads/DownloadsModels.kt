@@ -7,18 +7,54 @@ import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.downloads_enqueue_missing_url
 import nuvio.composeapp.generated.resources.downloads_enqueue_replaced
+import nuvio.composeapp.generated.resources.downloads_enqueue_queued
 import nuvio.composeapp.generated.resources.downloads_enqueue_started
 import nuvio.composeapp.generated.resources.downloads_enqueue_unsupported_format
-import nuvio.composeapp.generated.resources.downloads_enqueue_requires_wifi
 import org.jetbrains.compose.resources.getString
+import org.jetbrains.compose.resources.StringResource
+import nuvio.composeapp.generated.resources.downloads_resolution_720p
+import nuvio.composeapp.generated.resources.downloads_resolution_1080p
+import nuvio.composeapp.generated.resources.downloads_resolution_2160p
 
 @Serializable
 enum class DownloadStatus {
-    Downloading,
     Queued,
+    Downloading,
     Paused,
     Completed,
     Failed,
+}
+
+enum class DownloadPreferredResolution(
+    val resolution: Int,
+    val label: StringResource,
+) {
+    P720(720, Res.string.downloads_resolution_720p),
+    P1080(1080, Res.string.downloads_resolution_1080p),
+    P2160(2160, Res.string.downloads_resolution_2160p);
+
+    companion object {
+        val DEFAULT = P1080
+
+        fun fromStorage(value: String?): DownloadPreferredResolution =
+            entries.firstOrNull { it.name == value?.trim() } ?: DEFAULT
+    }
+}
+
+/** A user-adjustable cap on how many downloads may run at once. */
+enum class DownloadConcurrencyLimit(
+    val storageKey: String,
+    val defaultValue: Int,
+) {
+    TotalDownloads("max_download_concurrency", 3),
+    EpisodesPerShow("max_series_episode_concurrency", 1),
+    ConcurrentShows("max_concurrent_shows", 1);
+
+    fun clamp(value: Int): Int = value.coerceIn(1, MAX_VALUE)
+
+    companion object {
+        const val MAX_VALUE = 5
+    }
 }
 
 @Serializable
@@ -66,8 +102,18 @@ data class DownloadItem(
     /** False for a download the app started on its own (smart downloads, the next episode while playing). */
     val startedByUser: Boolean = true,
 ) {
+    val contentId: String
+        get() = parentMetaId.trim().ifBlank { id }
+
     val isEpisode: Boolean
         get() = seasonNumber != null && episodeNumber != null
+
+    val isActive: Boolean
+        get() = status == DownloadStatus.Downloading || status == DownloadStatus.Queued
+
+    /** Paused or failed: resuming continues a paused download and retries a failed one. */
+    val isResumable: Boolean
+        get() = status == DownloadStatus.Paused || status == DownloadStatus.Failed
 
     val isPlayable: Boolean
         get() = when (status) {
@@ -110,20 +156,43 @@ enum class DownloadEnqueueResult {
     Replaced,
     /** The episode already had a download this caller must not replace. */
     LeftExisting,
+    Queued,
     MissingUrl,
-    UnsupportedFormat,
-    RequiresWifi;
+    UnsupportedFormat;
+
+    val isSuccess: Boolean
+        get() = this == Started || this == Replaced || this == Queued
 
     fun toastMessage(): String = runBlocking {
         when (this@DownloadEnqueueResult) {
             Started -> getString(Res.string.downloads_enqueue_started)
             Replaced -> getString(Res.string.downloads_enqueue_replaced)
             LeftExisting -> ""
+            Queued -> getString(Res.string.downloads_enqueue_queued)
             MissingUrl -> getString(Res.string.downloads_enqueue_missing_url)
             UnsupportedFormat -> getString(Res.string.downloads_enqueue_unsupported_format)
-            RequiresWifi -> getString(Res.string.downloads_enqueue_requires_wifi)
         }
     }
+}
+
+/** How many downloads are in each unfinished state. */
+internal data class DownloadStatusCounts(
+    val downloading: Int = 0,
+    val queued: Int = 0,
+    val paused: Int = 0,
+    val failed: Int = 0,
+) {
+    val hasActive: Boolean get() = downloading > 0 || queued > 0
+}
+
+internal fun List<DownloadItem>.statusCounts(): DownloadStatusCounts {
+    val byStatus = groupingBy { it.status }.eachCount()
+    return DownloadStatusCounts(
+        downloading = byStatus[DownloadStatus.Downloading] ?: 0,
+        queued = byStatus[DownloadStatus.Queued] ?: 0,
+        paused = byStatus[DownloadStatus.Paused] ?: 0,
+        failed = byStatus[DownloadStatus.Failed] ?: 0,
+    )
 }
 
 internal fun List<DownloadItem>.sortedForSeriesDownloads(): List<DownloadItem> =
@@ -135,3 +204,13 @@ internal val downloadSeriesEpisodeComparator: Comparator<DownloadItem> =
         .thenBy { it.episodeTitle?.trim().orEmpty().lowercase() }
         .thenBy { it.title.trim().lowercase() }
         .thenBy { it.id }
+
+internal fun DownloadItem.displayTitle(): String =
+    if (isEpisode) {
+        episodeTitle?.trim()?.takeIf { it.isNotBlank() } ?: title
+    } else {
+        title
+    }
+
+internal fun isDownloadableDirectUrl(url: String?): Boolean =
+    url?.trim()?.takeIf { it.isNotBlank() }?.isSupportedDownloadUrl() == true

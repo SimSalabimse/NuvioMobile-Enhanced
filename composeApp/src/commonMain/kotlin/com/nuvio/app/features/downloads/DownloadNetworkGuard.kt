@@ -13,4 +13,5 @@ internal expect object DownloadNetworkGuard {
      * Cellular is reported by [isOnWifi] instead. The iOS reachability watcher has no Low Data Mode bit.
      */
     fun isLowDataOrExpensive(): Boolean
+    val transportState: kotlinx.coroutines.flow.StateFlow<Boolean>
 }

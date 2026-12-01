@@ -26,7 +26,7 @@ sealed interface AppRoute : NavKey {
 
 @Serializable
 sealed interface SettingsDestinationRoute : AppRoute {
-    override val preferredTabName: String
+    override val preferredTabName: String?
         get() = "Settings"
 }
 

@@ -2522,8 +2522,6 @@
 <string name="offline_banner_saved_data">Hors ligne : affichage des données enregistrées</string>
 <string name="submit_intro_segment_preview">Preview</string>
 
-<string name="collections_editor_source_count">%1$d source(s) · %2$s</string>
-<string name="collections_folder_count">%1$d dossier(s)</string>
 <string name="settings_continue_watching_click_action_title">À la sélection</string>
 <string name="settings_continue_watching_click_action_description">Ce qui s’ouvre lorsque vous sélectionnez un élément de Continuer à regarder</string>
 <string name="settings_continue_watching_click_action_stream">Ouvrir les flux</string>
@@ -2549,4 +2547,34 @@
 <string name="player_error_stream_blocked">La source du flux est bloquée ou restreinte. Essayez une autre source.</string>
 <string name="player_error_source_invalid_content">Erreur de source&#160;: la source du flux a renvoyé un contenu invalide ou illisible. Le lien a peut-être expiré, ou le serveur a renvoyé une page d’erreur au lieu de la vidéo.\n\nEssayez une autre source. [%1$s]</string>
 <string name="player_error_unsupported_format">Ce flux utilise un format que votre appareil ne prend peut-être pas en charge. Essayez une autre source. [%1$s]</string>
+
+    <string name="addons_tracking_consent_title">Addon de suivi</string>
+    <string name="addons_tracking_consent_body">%1$s est un addon de suivi. Nuvio lui enverra votre activité&#160;: ce que vous lancez, mettez en pause et arrêtez avec la position de lecture, ce que vous ajoutez à votre bibliothèque ou en retirez, et ce que vous marquez comme vu ou non vu. Ces données quittent Nuvio et sont traitées par le développeur de l’addon et par le service auquel il se connecte.</string>
+    <string name="addons_tracking_consent_checkbox">J’accepte de partager mon activité de visionnage et ma bibliothèque avec cet addon</string>
+    <string name="downloads_delete_message">Cela libère %1$s sur cet appareil.</string>
+    <string name="downloads_delete_title">Supprimer %1$s&#160;?</string>
+    <string name="downloads_downloading_count">%1$d en cours de téléchargement</string>
+    <string name="downloads_empty_message">Appuyez longuement sur un flux et choisissez Télécharger le fichier pour le regarder hors ligne.</string>
+    <string name="downloads_pause_all">Tout mettre en pause</string>
+    <string name="downloads_resume_all">Tout reprendre</string>
+    <string name="downloads_section_downloaded">Téléchargés</string>
+    <string name="downloads_speed">%1$s/s</string>
+    <string name="downloads_watched_count">%1$d vu(s)</string>
+    <plurals name="downloads_episodes">
+        <item quantity="one">%1$d épisode</item>
+        <item quantity="other">%1$d épisodes</item>
+    </plurals>
+    <plurals name="downloads_titles">
+        <item quantity="one">%1$d titre</item>
+        <item quantity="other">%1$d titres</item>
+    </plurals>
+    <string name="library_filter_genre">Genre</string>
+    <string name="library_filter_watched">Vus</string>
+    <string name="library_filter_year">Année</string>
+    <string name="library_type_all">Tout</string>
+    <string name="library_watched_filter_all">Tous</string>
+    <string name="library_watched_filter_watched">Vus</string>
+    <string name="library_watched_filter_unwatched">Non vus</string>
+    <string name="subtitle_customize_ass">Personnaliser le style ASS/SSA</string>
+    <string name="subtitle_outline_width">Épaisseur du contour</string>
 </resources>
