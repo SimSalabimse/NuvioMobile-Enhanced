@@ -16,7 +16,7 @@ import kotlinx.serialization.Serializable
  * 3. On-device fingerprint match: pairwise season match, a mark learned from another episode
  *    (`learnedTypes`), or a sibling clip (`foundUsing`). Provider "on-device". This stays the
  *    fallback for every kind the chapters do not cover.
- * 4. Heuristic guess (provider "heuristic"), player-side only.
+ * 4. Stage 2 guess (provider "guess"), player-side only. A post-credits "heuristic" is not this.
  *
  * A sibling's teachable mark is rank 0 for the sibling and rank 3 here until the fingerprint
  * match actually lands (`learnedTypes`). The head or tail print is kept in that case so the
@@ -33,7 +33,7 @@ internal object SkipSourcePriority {
         SkipLearning.isUserProvider(provider) -> USER
         provider == CHAPTER_SKIP_PROVIDER -> CHAPTERS
         provider == com.nuvio.app.features.player.ON_DEVICE_SKIP_PROVIDER -> FINGERPRINT
-        provider == "heuristic" -> GUESS
+        provider == SegmentGuess.PROVIDER -> GUESS
         else -> EXTERNAL_DATABASE
     }
 }

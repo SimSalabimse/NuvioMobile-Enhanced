@@ -1523,7 +1523,8 @@ internal fun smartDownloadCreditsStartMs(intervals: List<com.nuvio.app.features.
     }
     return intervals
         .filter {
-            com.nuvio.app.features.player.skip.AutoSkipSegmentType.fromSkipIntervalType(it.type) ==
+            it.provider != com.nuvio.app.features.analysis.SegmentGuess.PROVIDER &&
+                com.nuvio.app.features.player.skip.AutoSkipSegmentType.fromSkipIntervalType(it.type) ==
                 com.nuvio.app.features.player.skip.AutoSkipSegmentType.OUTRO &&
                 it.startTime.isFinite() && it.startTime > 0.0
         }

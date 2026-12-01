@@ -264,7 +264,8 @@ class ChapterSkipPriorityTest {
             assertEquals(SkipSourcePriority.USER, SkipSourcePriority.rank(SkipLearning.PROVIDER))
             assertEquals(SkipSourcePriority.EXTERNAL_DATABASE, SkipSourcePriority.rank(TheIntroDb.PROVIDER))
             assertTrue(SkipSourcePriority.rank(CHAPTER_SKIP_PROVIDER) < SkipSourcePriority.rank(ON_DEVICE_SKIP_PROVIDER))
-            assertEquals(SkipSourcePriority.GUESS, SkipSourcePriority.rank("heuristic"))
+            assertEquals(SkipSourcePriority.GUESS, SkipSourcePriority.rank(SegmentGuess.PROVIDER))
+            assertTrue(SkipSourcePriority.rank("heuristic") != SkipSourcePriority.GUESS)
         } finally {
             ChapterSkipClassifier.clear()
         }
@@ -282,6 +283,9 @@ class ChapterSkipPriorityTest {
         assertEquals(100_000L, smartDownloadCreditsStartMs(listOf(chapters)))
         assertEquals(80_000L, smartDownloadCreditsStartMs(listOf(onDevice, introDb)))
         assertNull(smartDownloadCreditsStartMs(emptyList()))
+        val guess = SkipInterval(1781.0, 2640.0, "outro", SegmentGuess.PROVIDER)
+        assertNull(smartDownloadCreditsStartMs(listOf(guess)))
+        assertEquals(100_000L, smartDownloadCreditsStartMs(listOf(guess, chapters)))
     }
 
     private fun episode(show: String) = DownloadItem(

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.features.analysis.SegmentGuess
 import com.nuvio.app.features.analysis.SkipLearning
 import com.nuvio.app.features.player.CHAPTER_SKIP_PROVIDER
 import com.nuvio.app.features.player.ON_DEVICE_SKIP_PROVIDER
@@ -19,6 +20,6 @@ internal fun skipSourceLabel(provider: String?): String? = when (provider) {
     "introdb" -> "IntroDB"
     "aniskip" -> "AniSkip"
     "animeskip" -> "Anime-Skip"
-    "heuristic" -> "Guess"
+    SegmentGuess.PROVIDER -> "Guess"
     else -> null
 }

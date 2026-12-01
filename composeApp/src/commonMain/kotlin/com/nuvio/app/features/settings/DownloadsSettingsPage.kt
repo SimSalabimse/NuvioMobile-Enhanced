@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.features.analysis.MediaAnalysisSettings
+import com.nuvio.app.features.analysis.SegmentGuess
 import com.nuvio.app.features.downloads.DownloadConcurrencyLimit
 import com.nuvio.app.features.downloads.DownloadPreferredResolution
 import com.nuvio.app.features.downloads.DownloadQualityPreference
@@ -269,6 +270,15 @@ internal fun LazyListScope.downloadsSettingsContent(
                     checked = flagOn(MediaAnalysisSettings.Flag.RecapDetection),
                     isTablet = isTablet,
                     onCheckedChange = { MediaAnalysisSettings.set(MediaAnalysisSettings.Flag.RecapDetection, it) },
+                )
+                val guessLearned by SegmentGuess.learnedCount.collectAsStateWithLifecycle()
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = "Guess from your marks",
+                    description = SegmentGuess.statusLine(guessLearned),
+                    checked = flagOn(MediaAnalysisSettings.Flag.SegmentGuess),
+                    isTablet = isTablet,
+                    onCheckedChange = { MediaAnalysisSettings.set(MediaAnalysisSettings.Flag.SegmentGuess, it) },
                 )
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(

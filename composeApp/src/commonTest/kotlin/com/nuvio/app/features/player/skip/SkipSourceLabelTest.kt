@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.features.analysis.SegmentGuess
 import com.nuvio.app.features.analysis.SkipLearning
 import com.nuvio.app.features.player.CHAPTER_SKIP_PROVIDER
 import com.nuvio.app.features.player.ON_DEVICE_SKIP_PROVIDER
@@ -16,7 +17,8 @@ class SkipSourceLabelTest {
     @Test fun introDb() = assertEquals("IntroDB", skipSourceLabel("introdb"))
     @Test fun aniSkip() = assertEquals("AniSkip", skipSourceLabel("aniskip"))
     @Test fun animeSkip() = assertEquals("Anime-Skip", skipSourceLabel("animeskip"))
-    @Test fun heuristic() = assertEquals("Guess", skipSourceLabel("heuristic"))
+    @Test fun guess() = assertEquals("Guess", skipSourceLabel(SegmentGuess.PROVIDER))
+    @Test fun postCreditsHeuristicIsNotAGuess() = assertNull(skipSourceLabel("heuristic"))
     @Test fun unknownAndMissing() {
         assertNull(skipSourceLabel("something-else"))
         assertNull(skipSourceLabel(null))
