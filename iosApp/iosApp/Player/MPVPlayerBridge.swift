@@ -2819,7 +2819,7 @@ final class MPVPlayerViewController: UIViewController {
         isRecoveringFromDeviceLoss = false
         releaseGpuProbeResources()
         flushPendingCoalescedLog()
-        let finishTeardown = { [weak self] in
+        let finishTeardown: () -> Void = { [weak self] in
             self?.teardownMpvCore { [weak self] in
                 guard let self else {
                     completion?()
