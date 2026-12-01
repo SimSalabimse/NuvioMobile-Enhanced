@@ -14,7 +14,7 @@ private final class PlayerTeardownPing {
         seenAt = nil
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
-            Unmanaged.passUnretained(PlayerTeardownPing.self).toOpaque(),
+            nil,
             callback,
             "com.nuvio.player.teardown.finished" as CFString,
             nil,

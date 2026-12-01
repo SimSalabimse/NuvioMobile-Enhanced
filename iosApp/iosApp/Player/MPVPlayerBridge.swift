@@ -1884,7 +1884,10 @@ final class MPVPlayerViewController: UIViewController {
 
     static func logTeardown(_ step: String) {
         #if DEBUG
-        NSLog("NUVIO_TEARDOWN %.3f %@ main=%d", Date().timeIntervalSince1970, step, Thread.isMainThread ? 1 : 0)
+        // `%@` on NSLog is an object. A Swift String's CVarArg is a UTF-8
+        // pointer, so the line has to be an NSString.
+        let line = "NUVIO_TEARDOWN \(String(format: "%.3f", Date().timeIntervalSince1970)) \(step) main=\(Thread.isMainThread ? 1 : 0)" as NSString
+        NSLog("%@", line)
         #endif
     }
 
