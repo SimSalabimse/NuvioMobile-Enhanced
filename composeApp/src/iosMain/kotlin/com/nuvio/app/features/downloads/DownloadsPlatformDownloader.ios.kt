@@ -2,6 +2,9 @@ package com.nuvio.app.features.downloads
 
 import com.nuvio.app.core.automation.AutomationStubs
 import com.nuvio.app.core.automation.AutomationTestMode
+import com.nuvio.app.core.logging.InAppLogger
+import kotlinx.cinterop.BetaInteropApi
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
@@ -75,6 +78,7 @@ import platform.darwin.dispatch_get_main_queue
 
 private const val BACKGROUND_SESSION_IDENTIFIER = "com.nuvio.app.downloads"
 internal const val DOWNLOAD_RESOURCE_TIMEOUT_SECONDS = 24.0 * 60.0 * 60.0
+private const val LEGACY_DOWNLOAD_REQUEST_TIMEOUT_SECONDS = 60.0
 private const val PROGRESS_MIN_INTERVAL_SECONDS = 0.5
 private const val PROGRESS_MIN_BYTE_DELTA = 512L * 1024L
 
@@ -127,6 +131,11 @@ fun prepareDownloadsForAppBackground() {
 
 fun pauseDownloadsForAppBackground() {
     IosForegroundDownloads.onAppEnteredBackground()
+}
+
+private fun legacyDownloadsEnabled(): Boolean {
+    DownloadsSettingsRepository.ensureLoaded()
+    return DownloadsSettingsRepository.legacyDownloads.value
 }
 
 @OptIn(ExperimentalForeignApi::class)
@@ -616,6 +625,7 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
             request = request,
             taskIdentifier = task.taskIdentifier,
             callbacks = callbacks,
+            allowsCellular = task.originalRequest?.allowsCellularAccess ?: mobileDataAllowed(),
         )
         tasksByDownloadId[downloadId] = task
         reportReattachedBytes(downloadId, task, partLength)
@@ -878,7 +888,7 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
         if (activeDownloads[downloadId] === active) activeDownloads.remove(downloadId)
         tasksByDownloadId.remove(downloadId)
         IosWriterOwnership.release(downloadId, DownloadWriterKind.Background)
-        if (resumeData != null) writeResumeData(fileName, resumeData)
+        if (resumeData != null) writeResumeData(fileName, resumeData, active.allowsCellular)
         return startOrResume(
             downloadId = downloadId,
             request = active.request,
@@ -921,7 +931,10 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
             dispatch_async(dispatch_get_main_queue()) {
                 if (pendingPauses[downloadId] === pending) pendingPauses.remove(downloadId)
                 if (resumeData != null && !pending.discard) {
-                    writeResumeData(fileName, resumeData)
+                    val cellular = activeDownloads[downloadId]?.allowsCellular
+                        ?: task.originalRequest?.allowsCellularAccess
+                        ?: mobileDataAllowed()
+                    writeResumeData(fileName, resumeData, cellular)
                 } else if (resumeData != null) {
                     releaseResumeBytes(resumeData)
                 }
@@ -940,9 +953,8 @@ internal class IosBackgroundDownloadCoordinatorImpl : NSObject(), NSURLSessionDo
         pendingPauses.values
             .filter { it.fileName == fileName }
             .forEach { it.discard = true }
-        val data = takeResumeData(fileName)
+        val data = takeResumeData(fileName)?.first
         if (data != null) releaseResumeBytes(data)
-        removePathIfExists(resumeDataPath(fileName))
     }
 
     private fun releaseResumeBytes(data: NSData) {
@@ -1532,13 +1544,18 @@ internal fun iosResumeReferencedTempNames(): Set<String> {
 @OptIn(ExperimentalForeignApi::class)
 internal fun iosResumeBlobExists(fileName: String): Boolean {
     if (fileName.isBlank()) return false
-    val data = NSData.dataWithContentsOfFile(resumeDataPath(fileName)) ?: return false
-    return data.length > 0uL
+    return listOf(true, false).any { cellular ->
+        val data = NSData.dataWithContentsOfFile(resumeDataPath(fileName, cellular))
+        data != null && data.length > 0uL
+    }
 }
 
-@OptIn(ExperimentalForeignApi::class)
-private fun writeResumeData(fileName: String, data: NSData) {
-    data.writeToFile(resumeDataPath(fileName), atomically = true)
+private fun resumeDataPath(fileName: String, cellular: Boolean): String =
+    "${resumeDataDirectoryPath()}/$fileName${if (cellular) "" else ".wifi"}.resumedata"
+
+private fun removeResumeData(fileName: String) {
+    removePathIfExists(resumeDataPath(fileName, cellular = true))
+    removePathIfExists(resumeDataPath(fileName, cellular = false))
 }
 
 @OptIn(ExperimentalForeignApi::class)

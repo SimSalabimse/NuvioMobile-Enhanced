@@ -24,10 +24,9 @@ import platform.UIKit.UIColor
 import platform.UIKit.UIEdgeInsets
 import platform.UIKit.UIView
 import platform.UIKit.UIViewController
+import platform.UIKit.navigationController
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
-import platform.UIKit.UIViewController
-import platform.UIKit.navigationController
 
 internal actual val nuvioPlatformExtraTopPadding: Dp = 0.dp
 internal actual val nuvioPlatformExtraBottomPadding: Dp = 0.dp
