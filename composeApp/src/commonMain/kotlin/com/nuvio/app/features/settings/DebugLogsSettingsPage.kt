@@ -157,6 +157,26 @@ private fun DebugLogsSection(isTablet: Boolean) {
             )
             SettingsGroupDivider(isTablet = isTablet)
             SettingsNavigationRow(
+                title = "Export guess marks",
+                description = "Features and your marks, on this phone. A later model can replace the on-device one. Nothing is uploaded.",
+                isTablet = isTablet,
+                onClick = {
+                    val text = com.nuvio.app.features.analysis.SegmentGuess.exportText()
+                    AnalysisLogShare.share(
+                        AnalysisExportDocument(
+                            status = if (text.lineSequence().count { it.isNotBlank() } > 1) {
+                                AnalysisExportStatus.Ready
+                            } else {
+                                AnalysisExportStatus.Empty
+                            },
+                            lineCount = text.lineSequence().count { it.isNotBlank() },
+                            text = text,
+                        ),
+                    )
+                },
+            )
+            SettingsGroupDivider(isTablet = isTablet)
+            SettingsNavigationRow(
                 title = stringResource(Res.string.settings_advanced_debugging_clear_logs),
                 description = stringResource(Res.string.settings_advanced_debugging_clear_logs_description),
                 enabled = logEntries.isNotEmpty(),

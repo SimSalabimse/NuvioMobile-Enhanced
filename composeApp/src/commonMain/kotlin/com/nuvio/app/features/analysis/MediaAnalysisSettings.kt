@@ -29,6 +29,11 @@ object MediaAnalysisSettings {
         RecapDetection("analysis_recap_detection", true),
         /** After tapping Skip, ask "Good / Wrong" for a few seconds to confirm or fix the segment. */
         SkipFeedbackPrompt("skip_feedback_prompt", true),
+        /**
+         * Guess intro, recap, credits, and preview on a show with no mark, from this device's own marks.
+         * On by default. A guess never skips or submits by itself.
+         */
+        SegmentGuess("analysis_segment_guess", true),
     }
 
     private val state = MutableStateFlow<Map<Flag, Boolean>>(emptyMap())

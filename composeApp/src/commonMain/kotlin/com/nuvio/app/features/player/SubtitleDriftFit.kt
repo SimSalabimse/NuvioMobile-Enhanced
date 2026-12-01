@@ -48,6 +48,13 @@ internal fun withUserDelay(fit: MpvSubtitleProperties, userDelayMs: Long): MpvSu
 internal fun resetSubtitleTrack(): MpvSubtitleProperties =
     MpvSubtitleProperties(subSpeed = 1.0, subDelayMs = 0L, confident = true)
 
+/**
+ * Sync subtitles to audio off: no speed and no delay on any track.
+ * On: the measured fit is the one that may be applied.
+ */
+internal fun subtitleFitForSync(syncOn: Boolean, speed: Double, delayMs: Long): MpvSubtitleProperties =
+    if (syncOn) MpvSubtitleProperties(speed, delayMs, confident = true) else resetSubtitleTrack()
+
 /** Property names and values the player sets. Speed is a factor. Delay is seconds. */
 internal fun mpvPropertyValues(properties: MpvSubtitleProperties): Map<String, Double> {
     val speed = if (properties.subSpeed.isFinite() && properties.subSpeed > 0.5 && properties.subSpeed < 1.5) {

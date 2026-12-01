@@ -577,6 +577,25 @@ internal fun subtitleIndexAfterEngineReport(
     return engineSelectedIndex ?: currentIndex
 }
 
+/**
+ * A saved sidecar stays that sidecar. The first track scan often sees only the embedded
+ * track; that track is not the saved choice, so the restore waits ("waiting") instead of
+ * selecting it. When the sidecar is in the list, the result is "sidecar:<id>".
+ */
+internal fun restoredSubtitleChoice(
+    savedType: String?,
+    savedSidecarId: String?,
+    embeddedTrackIds: List<String>,
+    availableSidecarIds: List<String>,
+): String {
+    val sidecarId = savedSidecarId?.trim()?.takeIf { it.isNotEmpty() }
+    if (savedType == PersistedSubtitleSelectionType.ADDON && sidecarId != null) {
+        return if (sidecarId in availableSidecarIds) "sidecar:$sidecarId" else "waiting"
+    }
+    if (embeddedTrackIds.size == 1 && savedType == PersistedSubtitleSelectionType.ADDON) return "waiting"
+    return "embedded:${embeddedTrackIds.firstOrNull().orEmpty()}"
+}
+
 internal fun findPersistedSubtitleTrackIndex(
     tracks: List<SubtitleTrack>,
     preference: PersistedPlayerTrackPreference,

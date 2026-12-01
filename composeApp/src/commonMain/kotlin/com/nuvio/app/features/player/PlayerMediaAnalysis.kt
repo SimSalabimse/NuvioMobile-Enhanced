@@ -131,6 +131,23 @@ internal fun onDeviceSkipIntervalsFrom(
         if (duplicate) continue
         out += SkipInterval(range.startMs / 1000.0, range.endMs / 1000.0, range.type, ON_DEVICE_SKIP_PROVIDER)
     }
+    if (MediaAnalysisSettings.isEnabled(MediaAnalysisSettings.Flag.SegmentGuess)) {
+        for (range in analysis.guessedRanges) {
+            val allowed = when (range.type) {
+                "recap" -> recapDetection
+                "intro", "outro", "preview" -> introDetection
+                else -> false
+            }
+            if (!allowed || range.endMs <= range.startMs) continue
+            if (out.any { it.type == range.type }) continue
+            out += SkipInterval(
+                range.startMs / 1000.0,
+                range.endMs / 1000.0,
+                range.type,
+                com.nuvio.app.features.analysis.SegmentGuess.PROVIDER,
+            )
+        }
+    }
     return out
 }
 
@@ -320,7 +337,10 @@ internal fun PlayerScreenRuntime.BindMediaAnalysisEffects() {
         externalSubtitles,
         parentMetaId,
     ) {
-        if (!syncOn) return@LaunchedEffect
+        if (!syncOn) {
+            subtitleDrift.releaseUnownedFit()
+            return@LaunchedEffect
+        }
         val showing = if (!useCustomSubtitles && selectedSubtitleIndex >= 0) {
             subtitleTracks.firstOrNull { it.index == selectedSubtitleIndex }
         } else {

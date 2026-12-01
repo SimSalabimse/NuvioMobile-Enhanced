@@ -109,6 +109,7 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
 
     restorePersistedAudioPreference(preference)
 
+    var addonStillWaiting = false
     when (preference.subtitleType) {
         PersistedSubtitleSelectionType.DISABLED -> {
             playerController?.selectSubtitleTrack(-1)
@@ -149,7 +150,24 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                         subtitle.addonName.equals(preference.addonSubtitleAddonName, ignoreCase = true)
                     )
                 if (isLoadingAddonSubtitles && !canRestoreWhileLoading) return false
-                if (subtitle != null) {
+                val decision = restoredSubtitleChoice(
+                    savedType = preference.subtitleType,
+                    savedSidecarId = preference.addonSubtitleId ?: preference.addonSubtitleUrl,
+                    embeddedTrackIds = subtitleTracks.map { it.id },
+                    availableSidecarIds = if (subtitle != null) {
+                        listOfNotNull(preference.addonSubtitleId, preference.addonSubtitleUrl)
+                    } else {
+                        emptyList()
+                    },
+                )
+                if (decision == "waiting") {
+                    addonStillWaiting = !preference.addonSubtitleId.isNullOrBlank() ||
+                        !preference.addonSubtitleUrl.isNullOrBlank()
+                    if (addonStillWaiting && subtitleTracks.size <= 1 && !useCustomSubtitles) {
+                        playerController?.selectSubtitleTrack(-1)
+                        selectedSubtitleIndex = -1
+                    }
+                } else if (subtitle != null) {
                     val alreadyAdded = useCustomSubtitles && subtitle.matchesSelection(selectedAddonSubtitleId)
                     selectedAddonSubtitleId = subtitle.selectionKey
                     selectedSubtitleIndex = -1
@@ -173,10 +191,11 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
         (!preference.audioTrackId.isNullOrBlank() ||
             !preference.audioLanguage.isNullOrBlank() ||
             !preference.audioName.isNullOrBlank())
-    trackPreferenceRestoreApplied = !subtitleStillWaiting && !audioStillWaiting
-    // Subtitle auto-select waits until a saved built-in track can be restored. Audio can
-    // arrive later without blocking that, which matches the previous retry.
-    return !subtitleStillWaiting
+    trackPreferenceRestoreApplied = !subtitleStillWaiting && !addonStillWaiting && !audioStillWaiting
+    // Subtitle auto-select waits until a saved built-in track can be restored. A saved sidecar
+    // also waits, so a one-track scan cannot lock in the embedded subtitle. Audio can arrive
+    // later without blocking that, which matches the previous retry.
+    return !subtitleStillWaiting && !addonStillWaiting
 }
 
 internal fun PlayerScreenRuntime.refreshTracks() {

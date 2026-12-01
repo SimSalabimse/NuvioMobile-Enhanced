@@ -73,6 +73,11 @@ internal data class MediaAnalysisResult(
      * At most three of one type. Empty on results saved before show prints.
      */
     val learnedRanges: List<LearnedRange> = emptyList(),
+    /**
+     * Stage 2 guesses for a type nothing else covered. Provider "heuristic" ("Guess").
+     * Never written into the primary times or [learnedRanges], so it stays out of Detected and auto-submit.
+     */
+    val guessedRanges: List<LearnedRange> = emptyList(),
     /** Segment types found from a clip of another episode ([SiblingClipReference]): type to episode. */
     val foundUsing: Map<String, Int> = emptyMap(),
     /**

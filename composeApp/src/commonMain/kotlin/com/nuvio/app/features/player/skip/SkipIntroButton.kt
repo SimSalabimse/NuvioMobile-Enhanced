@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,10 @@ import nuvio.composeapp.generated.resources.player_skip_movie_credits
 import nuvio.composeapp.generated.resources.player_skip_to_post_credits
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.core.ui.glass.ambientLiquidGlass
+import com.nuvio.app.features.analysis.SegmentGuess
+
+/** A Guess is an outline. Detected and the other sources stay filled. */
+internal fun skipButtonUsesOutline(provider: String?): Boolean = provider == SegmentGuess.PROVIDER
 
 @Composable
 fun SkipIntroButton(
@@ -159,24 +164,40 @@ fun SkipIntroButton(
         }
     }
 
+    val outlined = skipButtonUsesOutline(interval?.provider)
+    val enter = if (reduceMotion) {
+        fadeIn(tween(0))
+    } else {
+        fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.8f)
+    }
+    val exit = if (reduceMotion) {
+        fadeOut(tween(0))
+    } else {
+        fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 0.8f)
+    }
     AnimatedVisibility(
         visible = isVisible,
-        enter = fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.8f),
-        exit = fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 0.8f),
+        enter = enter,
+        exit = exit,
     ) {
         val shape = RoundedCornerShape(16.dp)
+        val surface = if (outlined) {
+            Modifier.border(1.5.dp, Color.White.copy(alpha = 0.85f), shape)
+        } else {
+            Modifier.ambientLiquidGlass(
+                shape = shape,
+                tint = Color(0xFF1E1E1E).copy(alpha = 0.6f),
+                fallback = Color(0xFF1E1E1E).copy(alpha = 0.85f),
+                blurRadius = 18.dp,
+                refractionHeight = 10.dp,
+                refractionAmount = 14.dp,
+            )
+        }
         Column(
             modifier = Modifier
                 .width(IntrinsicSize.Max)
                 .clip(shape)
-                .ambientLiquidGlass(
-                    shape = shape,
-                    tint = Color(0xFF1E1E1E).copy(alpha = 0.6f),
-                    fallback = Color(0xFF1E1E1E).copy(alpha = 0.85f),
-                    blurRadius = 18.dp,
-                    refractionHeight = 10.dp,
-                    refractionAmount = 14.dp,
-                )
+                .then(surface)
                 .clickable(enabled = canSkip) { onSkip() },
         ) {
             Row(

@@ -185,7 +185,9 @@ internal object ShowPrints {
             next == null || next.frames != old.frames || next.startMs != old.startMs || next.endMs != old.endMs
         }.map { it.printId } + dropped
         changed.distinct().forEach { retract(parentMetaId, it) }
-        if (!reteach || showPrintGateBlocks(gate) || shouldStop()) return MediaAnalysisStore.load(episodeKey)
+        val gateOpen = !showPrintGateBlocks(gate) && !shouldStop()
+        if (gateOpen) SegmentGuess.learn(parentMetaId, episode, trainingAllowed = true)
+        if (!reteach || !gateOpen) return MediaAnalysisStore.load(episodeKey)
         teach(parentMetaId, gate, shouldStop)
         return MediaAnalysisStore.load(episodeKey)
     }
@@ -207,8 +209,11 @@ internal object ShowPrints {
         }.map { it.printId } + dropped
         changed.distinct().forEach { retract(parentMetaId, it) }
         if (showPrintGateBlocks(gate) || shouldStop()) return episode
+        SegmentGuess.learn(parentMetaId, episode, trainingAllowed = true)
         val prints = printsFor(parentMetaId)
-        if (prints.isEmpty() && !SegmentGuess.ENABLED) return episode
+        if (prints.isEmpty() && !SegmentGuess.ENABLED) {
+            return applyHits(episode, emptyList(), shouldStop) ?: episode
+        }
         teachOthers(parentMetaId, episode.key, prints, shouldStop)
         return applyHits(episode, prints, shouldStop) ?: episode
     }
@@ -398,14 +403,26 @@ private fun applyHits(
     prints: List<StoredShowPrint>,
     shouldStop: () -> Boolean,
 ): MediaAnalysisResult? {
-    val guessed = SegmentGuess.rangesFor(episode)
     val hits = try {
         chooseHits(episode, prints, shouldStop)
     } catch (_: ReferenceStop) {
         return null
     }
-    if (hits.isEmpty() && guessed.isEmpty() && episode.learnedRanges.isEmpty()) return episode
-    return writeHits(episode, hits)
+    val written = if (hits.isEmpty() && episode.learnedRanges.isEmpty()) {
+        episode
+    } else {
+        writeHits(episode, hits)
+    }
+    return withGuesses(written)
+}
+
+private fun withGuesses(episode: MediaAnalysisResult): MediaAnalysisResult {
+    if (!MediaAnalysisSettings.isEnabled(MediaAnalysisSettings.Flag.SegmentGuess)) {
+        return if (episode.guessedRanges.isEmpty()) episode else episode.copy(guessedRanges = emptyList())
+    }
+    val guesses = guessesThatMayShow(episode, SegmentGuess.rangesFor(episode))
+    if (guesses == episode.guessedRanges) return episode
+    return episode.copy(guessedRanges = guesses)
 }
 
 private fun chooseHits(
@@ -662,7 +679,7 @@ private fun primaryRange(episode: MediaAnalysisResult, type: String): Pair<Long,
 private fun pairOrNull(start: Long?, end: Long?): Pair<Long, Long>? =
     if (start != null && end != null) start to end else null
 
-private fun lengthAllowed(type: String, startMs: Long, endMs: Long): Boolean {
+internal fun lengthAllowed(type: String, startMs: Long, endMs: Long): Boolean {
     val length = endMs - startMs
     if (length < MIN_OFFERED_MS) return false
     val max = when (type) {
