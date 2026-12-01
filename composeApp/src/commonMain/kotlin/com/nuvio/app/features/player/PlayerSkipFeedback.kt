@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.analysis.MediaAnalysisSettings
+import com.nuvio.app.features.analysis.SegmentGuess
 import com.nuvio.app.features.analysis.SkipLearning
 import com.nuvio.app.features.player.skip.IntroSubmitService
 import com.nuvio.app.features.player.skip.ManualSkipSubmitOutcome
@@ -49,6 +50,9 @@ internal fun PlayerScreenRuntime.offerSkipFeedback(interval: SkipInterval) {
 
 /** How long after the skip lands the Good / Wrong prompt appears. */
 internal const val SKIP_FEEDBACK_DELAY_MS = 4_000L
+
+/** Good on a Guess saves the mark on this phone. The submit sheet is the only send. */
+internal fun skipFeedbackSubmitsToIntroDb(provider: String?): Boolean = provider != SegmentGuess.PROVIDER
 
 /**
  * Saves [type] from [startSec] to [endSec] as the user's own mark for this episode, lets the
@@ -193,14 +197,24 @@ internal fun BoxScope.RenderSkipFeedbackPrompt(runtime: PlayerScreenRuntime) {
             durationSec = playbackSnapshot.durationMs / 1000.0,
             onGood = {
                 skipFeedbackInterval = null
-                saveUserSkipMark(interval.type, interval.startTime, interval.endTime, submit = true)
+                saveUserSkipMark(
+                    interval.type,
+                    interval.startTime,
+                    interval.endTime,
+                    submit = skipFeedbackSubmitsToIntroDb(interval.provider),
+                )
             },
             onWrong = { skipFeedbackNudging = true },
             onRewind = { seekBy(-5_000L) },
             onSave = { start, end ->
                 skipFeedbackInterval = null
                 skipFeedbackNudging = false
-                saveUserSkipMark(interval.type, start, end, submit = true)
+                saveUserSkipMark(
+                    interval.type,
+                    start,
+                    end,
+                    submit = skipFeedbackSubmitsToIntroDb(interval.provider),
+                )
             },
             onDismiss = {
                 skipFeedbackInterval = null

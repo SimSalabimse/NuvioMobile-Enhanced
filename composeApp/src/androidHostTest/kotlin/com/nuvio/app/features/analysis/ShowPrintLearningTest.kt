@@ -372,7 +372,7 @@ class ShowPrintLearningTest {
         )
         assertFalse(showPrintGateBlocks(ShowPrintGate(thermal = AnalysisThermal.Fair, transferActive = true, playbackPass = true)))
         assertTrue(showPrintGateBlocks(ShowPrintGate(onlyWhileCharging = true, charging = false)))
-        assertFalse(showPrintGateBlocks(ShowPrintGate(onlyWhileCharging = true, charging = false, playbackPass = true)))
+        assertTrue(showPrintGateBlocks(ShowPrintGate(onlyWhileCharging = true, charging = false, playbackPass = true)))
         assertTrue(showPrintGateBlocks(ShowPrintGate(freeBytes = ANALYSIS_FREE_SPACE_BRAKE_BYTES - 1)))
         assertTrue(showPrintGateBlocks(ShowPrintGate(freeBytes = ANALYSIS_FREE_SPACE_BRAKE_BYTES - 1, playbackPass = true)))
         assertFalse(showPrintGateBlocks(ShowPrintGate(freeBytes = null)))

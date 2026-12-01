@@ -581,18 +581,24 @@ internal fun subtitleIndexAfterEngineReport(
  * A saved sidecar stays that sidecar. The first track scan often sees only the embedded
  * track; that track is not the saved choice, so the restore waits ("waiting") instead of
  * selecting it. When the sidecar is in the list, the result is "sidecar:<id>".
+ * Once the add-on fetch has finished and the saved language is absent, the result is
+ * "absent" so restore can finish and the usual auto-select can run.
  */
 internal fun restoredSubtitleChoice(
     savedType: String?,
     savedSidecarId: String?,
     embeddedTrackIds: List<String>,
     availableSidecarIds: List<String>,
+    addonsSettled: Boolean = false,
 ): String {
     val sidecarId = savedSidecarId?.trim()?.takeIf { it.isNotEmpty() }
     if (savedType == PersistedSubtitleSelectionType.ADDON && sidecarId != null) {
-        return if (sidecarId in availableSidecarIds) "sidecar:$sidecarId" else "waiting"
+        if (sidecarId in availableSidecarIds) return "sidecar:$sidecarId"
+        return if (addonsSettled) "absent" else "waiting"
     }
-    if (embeddedTrackIds.size == 1 && savedType == PersistedSubtitleSelectionType.ADDON) return "waiting"
+    if (!addonsSettled && embeddedTrackIds.size == 1 && savedType == PersistedSubtitleSelectionType.ADDON) {
+        return "waiting"
+    }
     return "embedded:${embeddedTrackIds.firstOrNull().orEmpty()}"
 }
 

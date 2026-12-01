@@ -32,7 +32,17 @@ class SubtitleChoiceTest {
             savedSidecarId = "side-en",
             embeddedTrackIds = listOf("embedded-0"),
             availableSidecarIds = emptyList(),
+            addonsSettled = false,
         )
         assertEquals("waiting", firstScan)
+
+        val settledAndMissing = restoredSubtitleChoice(
+            savedType = PersistedSubtitleSelectionType.ADDON,
+            savedSidecarId = "side-en",
+            embeddedTrackIds = listOf("embedded-0"),
+            availableSidecarIds = emptyList(),
+            addonsSettled = true,
+        )
+        assertEquals("absent", settledAndMissing)
     }
 }

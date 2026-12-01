@@ -74,7 +74,7 @@ internal data class MediaAnalysisResult(
      */
     val learnedRanges: List<LearnedRange> = emptyList(),
     /**
-     * Stage 2 guesses for a type nothing else covered. Provider "heuristic" ("Guess").
+     * Stage 2 guesses for a type nothing else covered. Provider "guess" ("Guess").
      * Never written into the primary times or [learnedRanges], so it stays out of Detected and auto-submit.
      */
     val guessedRanges: List<LearnedRange> = emptyList(),

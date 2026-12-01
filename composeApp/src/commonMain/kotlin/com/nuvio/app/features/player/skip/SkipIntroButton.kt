@@ -182,7 +182,9 @@ fun SkipIntroButton(
     ) {
         val shape = RoundedCornerShape(16.dp)
         val surface = if (outlined) {
-            Modifier.border(1.5.dp, Color.White.copy(alpha = 0.85f), shape)
+            Modifier
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), shape)
+                .border(1.5.dp, Color.White.copy(alpha = 0.85f), shape)
         } else {
             Modifier.ambientLiquidGlass(
                 shape = shape,

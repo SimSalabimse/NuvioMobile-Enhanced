@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.features.analysis.SegmentGuess
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 
@@ -60,7 +61,7 @@ object PlayerNextEpisodeRules {
         thresholdMinutesBeforeEnd: Float,
     ): Boolean {
         if (isShortPlaceholderDuration(durationMs)) return false
-        val outroSegments = skipIntervals.filter { it.type in OUTRO_SEGMENT_TYPES }
+        val outroSegments = skipIntervals.filter { it.countsAsOutroForNextEpisode() }
 
         if (outroSegments.isNotEmpty()) {
             if (durationMs <= 0L) return false
@@ -185,6 +186,10 @@ object PlayerNextEpisodeRules {
     }
 
     val OUTRO_SEGMENT_TYPES = setOf("outro", "ed", "mixed-ed")
+
+    /** A stage 2 Guess is not credits. It must not open the next episode or start a download. */
+    private fun SkipInterval.countsAsOutroForNextEpisode(): Boolean =
+        type in OUTRO_SEGMENT_TYPES && provider != SegmentGuess.PROVIDER
 
     private const val POST_CREDITS_GAP_MS = 5_000L
 

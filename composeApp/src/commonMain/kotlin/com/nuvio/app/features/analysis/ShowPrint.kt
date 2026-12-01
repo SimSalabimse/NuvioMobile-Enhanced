@@ -62,6 +62,7 @@ internal data class ShowPrintGate(
 
 internal fun showPrintGateBlocks(gate: ShowPrintGate): Boolean {
     if (gate.playbackPass) {
+        if (gate.onlyWhileCharging && !gate.charging) return true
         val hold = nextEpisodeAnalysisHold(
             NextEpisodeAnalysisConditions(
                 videoPlaying = gate.videoPlaying,
@@ -160,6 +161,8 @@ internal object ShowPrints {
         lowPowerMode = conditions.lowPowerMode,
         lowBattery = conditions.lowBattery,
         freeBytes = conditions.freeBytes,
+        onlyWhileCharging = MediaAnalysisSettings.isEnabled(MediaAnalysisSettings.Flag.OnlyWhileCharging),
+        charging = MediaAnalyzerPlatform.isCharging(),
         playbackPass = true,
     )
 

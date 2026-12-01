@@ -18,9 +18,10 @@ import kotlin.math.sqrt
  * the mean. Nothing is uploaded. TheIntroDB's public times are not examples.
  *
  * Results are provider [PROVIDER] ("Guess"). They are not auto-skipped and not auto-submitted.
+ * The post-credits scene uses "heuristic" and is not a Guess.
  */
 internal object SegmentGuess {
-    const val PROVIDER = "heuristic"
+    const val PROVIDER = "guess"
     const val MIN_MARKS = 4
 
     /**
@@ -56,7 +57,6 @@ internal object SegmentGuess {
         if (!trainingAllowed || showId.isBlank()) return
         ensureLoaded()
         val fresh = examplesFor(showId, episode)
-        if (fresh.isEmpty()) return
         synchronized(lock) {
             val kept = examples.filterNot { it.showId == showId && it.episodeId == episode.key }
             examples = (kept + fresh).takeLast(MAX_EXAMPLES)
@@ -242,10 +242,7 @@ private fun bestRun(
         var end = index + 1
         while (end < labels.size && labels[end] == type) end++
         val startMs = window.originMs + index * window.stepMs
-        var endMs = window.originMs + end * window.stepMs
-        if (type == "outro" && episode.durationMs > 0L && episode.durationMs - endMs in 1L until 10_000L) {
-            endMs = episode.durationMs
-        }
+        val endMs = window.originMs + end * window.stepMs
         val length = endMs - startMs
         if (lengthAllowed(type, startMs, endMs) && length > bestLength) {
             bestLength = length
@@ -351,14 +348,25 @@ private fun contentFeatures(
     episode: MediaAnalysisResult,
     marks: List<StoredUserMark>,
 ): DoubleArray? {
-    val window = framesOf(episode, head = true) ?: return null
-    val blocked = marks.filter { it.type == "intro" || it.type == "recap" }
-    val free = (0 until window.frames.size).filter { index ->
-        val time = window.originMs + index * window.stepMs.toLong()
-        blocked.none { time >= it.startMs && time < it.endMs }
+    val head = framesOf(episode, head = true)
+    val tail = framesOf(episode, head = false)
+    if (head == null && tail == null) return null
+    val headEnd = head?.let { it.originMs + it.frames.size.toLong() * it.stepMs } ?: Long.MIN_VALUE
+    val sum = DoubleArray(6)
+    var count = 0
+    for (window in listOfNotNull(head, tail)) {
+        val overlapsHead = window !== head && head != null
+        for (index in window.frames.indices) {
+            val time = window.originMs + index * window.stepMs.toLong()
+            if (overlapsHead && time < headEnd) continue
+            if (marks.any { time >= it.startMs && time < it.endMs }) continue
+            val row = frameFeatures(index, window, episode)
+            for (column in row.indices) sum[column] += row[column]
+            count++
+        }
     }
-    if (free.size < 20) return null
-    return average(free) { frameFeatures(it, window, episode) }
+    if (count < 20) return null
+    return DoubleArray(sum.size) { sum[it] / count }
 }
 
 private fun frameFeatures(index: Int, window: FrameWindow, episode: MediaAnalysisResult): DoubleArray {

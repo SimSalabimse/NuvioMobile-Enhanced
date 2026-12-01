@@ -159,6 +159,7 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                     } else {
                         emptyList()
                     },
+                    addonsSettled = !isLoadingAddonSubtitles,
                 )
                 if (decision == "waiting") {
                     addonStillWaiting = !preference.addonSubtitleId.isNullOrBlank() ||
@@ -167,7 +168,7 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
                         playerController?.selectSubtitleTrack(-1)
                         selectedSubtitleIndex = -1
                     }
-                } else if (subtitle != null) {
+                } else if (decision.startsWith("sidecar:") && subtitle != null) {
                     val alreadyAdded = useCustomSubtitles && subtitle.matchesSelection(selectedAddonSubtitleId)
                     selectedAddonSubtitleId = subtitle.selectionKey
                     selectedSubtitleIndex = -1
@@ -193,8 +194,9 @@ internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Bool
             !preference.audioName.isNullOrBlank())
     trackPreferenceRestoreApplied = !subtitleStillWaiting && !addonStillWaiting && !audioStillWaiting
     // Subtitle auto-select waits until a saved built-in track can be restored. A saved sidecar
-    // also waits, so a one-track scan cannot lock in the embedded subtitle. Audio can arrive
-    // later without blocking that, which matches the previous retry.
+    // waits only while add-on subtitles are still loading, so a one-track scan cannot lock in
+    // the embedded subtitle. Once that fetch has finished without the saved language, restore
+    // is done and auto-select runs. Audio can arrive later without blocking that.
     return !subtitleStillWaiting && !addonStillWaiting
 }
 
