@@ -105,6 +105,11 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
                 let start = Date()
                 XCTAssertNil(layer.nextDrawable())
                 XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.015)
+                // Still attached to no view: a sealed call returns nil. Once
+                // teardown has removed the layer, the same call has to return
+                // so MoltenVK can leave its acquire loop.
+                layer.markDetachedFromView()
+                _ = layer.nextDrawable()
                 finished.fulfill()
             }
             thread.name = "vo"

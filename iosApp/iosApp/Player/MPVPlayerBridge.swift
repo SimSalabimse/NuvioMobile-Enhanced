@@ -1824,6 +1824,7 @@ final class MPVPlayerViewController: UIViewController {
         // and `vid=no` make it leave that loop instead of calling
         // `nextDrawable` until the core is destroyed. This has to use the
         // live context: `command` is dropped once the generation bumps.
+        Self.logTeardown("stop-queued")
         stopVideoOutputBeforeTeardown(ctx)
         #if DEBUG
         Self.notePlayerTeardownStarted()
@@ -1838,11 +1839,15 @@ final class MPVPlayerViewController: UIViewController {
         let queue = mpvQueue
         let destroyCore = { [weak self, eventQueue, metalLayer] in
             queue.async {
+                Self.logTeardown("event-sync-begin")
                 eventQueue.sync {}
+                Self.logTeardown("event-sync-end")
                 // Joins the vo thread. The layer is already off the UIView.
                 // A late present still runs, inside a disabled transaction,
                 // so the drawable's presented handler can free the image.
+                Self.logTeardown("terminate-begin")
                 mpv_terminate_destroy(ctx)
+                Self.logTeardown("terminate-end")
                 withExtendedLifetime(metalLayer) {}
                 eventQueue.async { self?.sawDeviceLossInLog = false }
                 finish()
@@ -1877,6 +1882,13 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
+    static func logTeardown(_ step: String) {
+        #if DEBUG
+        let wall = String(format: "%.3f", Date().timeIntervalSince1970)
+        print("NUVIO_TEARDOWN \(wall) \(step) main=\(Thread.isMainThread)")
+        #endif
+    }
+
     #if DEBUG
     private static var playerTeardownFinishCount = 0
     private static var playerTeardownStartedAt: TimeInterval = 0
@@ -1898,6 +1910,7 @@ final class MPVPlayerViewController: UIViewController {
     private static func markPlayerTeardownFinished() {
         playerTeardownFinishCount += 1
         guard uiTestReadsTeardown() else { return }
+        Self.logTeardown("finish")
         let finishedAt = Date().timeIntervalSince1970
         let token = String(
             format: "player-teardown|%d|%.3f|%.3f",
@@ -1938,10 +1951,12 @@ final class MPVPlayerViewController: UIViewController {
             metalLayer.removeFromSuperlayer()
             CATransaction.commit()
         }
-        // Lay the hosting view out here, on the main thread, before the vo
-        // thread is joined and exits. This flush is the main thread's
-        // transaction. The vo thread flushes its own.
-        CATransaction.flush()
+        metalLayer.markDetachedFromView()
+        // Do not flush here. `CATransaction.flush` waits for every thread
+        // that is inside a commit, including `vo` in `present`, so the main
+        // thread blocks and the join never runs. This commit is the main
+        // thread's. `vo` flushes its own transaction before it returns.
+        Self.logTeardown("layer-detached")
     }
 
     private func reattachMetalLayerIfNeeded() {
@@ -2800,24 +2815,37 @@ final class MPVPlayerViewController: UIViewController {
             nowPlayingController.invalidate()
         }
         clearPlaybackError()
-        if !isEmbeddedPreviewMode {
-            deactivateAudioSession()
-        }
         isPlayerDestroyed = true
         isRecoveringFromDeviceLoss = false
         releaseGpuProbeResources()
         flushPendingCoalescedLog()
-        teardownMpvCore { [weak self] in
-            guard let self else {
+        let finishTeardown = { [weak self] in
+            self?.teardownMpvCore { [weak self] in
+                guard let self else {
+                    completion?()
+                    return
+                }
+                let waiters = self.teardownWaiters
+                self.teardownWaiters = []
+                self.teardownFinished = true
+                Self.livePlayers.removeAll { $0.value == nil || $0.value === self }
                 completion?()
-                return
+                waiters.forEach { $0() }
             }
-            let waiters = self.teardownWaiters
-            self.teardownWaiters = []
-            self.teardownFinished = true
-            Self.livePlayers.removeAll { $0.value == nil || $0.value === self }
-            completion?()
-            waiters.forEach { $0() }
+        }
+        // `setActive(false)` talks to mediaserverd and can block the caller.
+        // The main thread has to stay free: the teardown completion, and the
+        // next episode's player, are dispatched there.
+        if isEmbeddedPreviewMode {
+            finishTeardown()
+        } else {
+            Self.logTeardown("audio-deactivate-begin")
+            let controller = audioSessionController
+            DispatchQueue.global(qos: .userInitiated).async {
+                controller.deactivate()
+                Self.logTeardown("audio-deactivate-end")
+                DispatchQueue.main.async(execute: finishTeardown)
+            }
         }
     }
 

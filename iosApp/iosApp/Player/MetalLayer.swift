@@ -189,6 +189,7 @@ class MetalLayer: CAMetalLayer {
 
     private let teardownLock = NSLock()
     private var sealedForVoThreadExit = false
+    private var detachedFromView = false
 
     /// Main thread, before the layer leaves the view and before `vo` is joined.
     func sealForVoThreadExit() {
@@ -197,11 +198,22 @@ class MetalLayer: CAMetalLayer {
         teardownLock.unlock()
     }
 
+    /// Main thread, after `removeFromSuperlayer`. A sealed layer that is
+    /// still in the view must not allocate a drawable: that flush can lay
+    /// the hosting UIView out on `vo`. Once it is detached, a real drawable
+    /// lets MoltenVK return to mpv so `stop` can end the render loop.
+    func markDetachedFromView() {
+        teardownLock.lock()
+        detachedFromView = true
+        teardownLock.unlock()
+    }
+
     /// The same layer is put back after a GPU-loss rebuild. Teardown joins
     /// `vo` before this runs, so the new `vo` thread is the next writer.
     func resumeVoThreadLayerWork() {
         teardownLock.lock()
         sealedForVoThreadExit = false
+        detachedFromView = false
         teardownLock.unlock()
     }
 
@@ -209,6 +221,12 @@ class MetalLayer: CAMetalLayer {
         teardownLock.lock()
         defer { teardownLock.unlock() }
         return sealedForVoThreadExit
+    }
+
+    private var allowsDetachedDrawable: Bool {
+        teardownLock.lock()
+        defer { teardownLock.unlock() }
+        return sealedForVoThreadExit && detachedFromView
     }
 
     override var drawableSize: CGSize {
@@ -288,15 +306,19 @@ class MetalLayer: CAMetalLayer {
         if refusesVoThreadLayerWork {
             if !Thread.isMainThread {
                 VoThreadTransactions.flushIfIdle()
-                // MoltenVK retries a nil drawable in a loop on this thread.
-                // Returning immediately pegs `vo` and never gets back to mpv,
-                // so `mpv_terminate_destroy` does not finish and the next
-                // episode stays black. The suspended path sleeps for the
-                // same reason.
+                // MoltenVK retries a nil drawable without returning to mpv.
+                // Sleep so that retry is not a hot loop. A permanent nil
+                // still never gets back to mpv, and `mpv_terminate_destroy`
+                // does not finish.
                 Thread.sleep(forTimeInterval: Self.suspendedIdleSleep)
             }
             releasePendingDrawable()
-            return nil
+            guard allowsDetachedDrawable, !Thread.isMainThread else { return nil }
+            let drawable = VoThreadTransactions.performValue { super.nextDrawable() }
+            if let drawable {
+                VoThreadPresent.install(on: drawable)
+            }
+            return drawable
         }
         captureLock.lock()
         nextDrawableCallCount &+= 1

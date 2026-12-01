@@ -67,11 +67,13 @@ final class BetaSmokeUITests: XCTestCase {
         // mpv_terminate_destroy never finished and episode 2 stayed black.
         // The app writes start and finish times when teardown joins `vo`.
         let teardownBefore = UIPasteboard.general.string ?? ""
+        let tappedAt = Date()
         if card.isHittable {
             card.tap()
         } else {
             card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
+        let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
         let deadline = Date().addingTimeInterval(15)
         var teardown = ""
         while Date() < deadline {
@@ -92,7 +94,9 @@ final class BetaSmokeUITests: XCTestCase {
         }
         XCTAssertFalse(
             teardown.isEmpty,
-            "Player teardown did not finish within 15s of the next-episode tap"
+            "Player teardown did not finish within 15s after tap() returned " +
+                "(\(String(format: "%.2f", tapReturnedAfter))s, including the idle wait). " +
+                "Pasteboard was \(UIPasteboard.general.string ?? "nil")"
         )
         let pieces = teardown.split(separator: "|")
         XCTAssertEqual(pieces.count, 4, "Unexpected teardown marker \(teardown)")
