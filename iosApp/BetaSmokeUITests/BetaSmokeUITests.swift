@@ -43,6 +43,47 @@ final class BetaSmokeUITests: XCTestCase {
         )
     }
 
+    /// Episode 1 is a remote URL. Episode 2 is a downloaded file. Tapping the
+    /// card takes the non-handoff teardown. The process has to still be alive
+    /// on episode 2. A crash here is the vo-thread Auto Layout abort.
+    func testStreamedEpisodeOpensTheDownloadedNextEpisode() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTestSkipOnboarding", "-NuvioUiFixture", "next-episode-download"]
+        app.launch()
+
+        let episode1 = identified(app, "player-episode-1")
+        XCTAssertTrue(
+            episode1.waitForExistence(timeout: 45),
+            "Episode 1 did not open. Visible buttons: \(visibleButtons(app))"
+        )
+
+        let card = identified(app, "next-episode-card")
+        XCTAssertTrue(
+            card.waitForExistence(timeout: 90),
+            "Next-episode card did not appear. Visible buttons: \(visibleButtons(app))"
+        )
+        if card.isHittable {
+            card.tap()
+        } else {
+            card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+
+        let episode2 = identified(app, "player-episode-2")
+        XCTAssertTrue(
+            episode2.waitForExistence(timeout: 30),
+            "Episode 2 did not start. The player may have aborted on the vo thread. \(visibleButtons(app))"
+        )
+        XCTAssertTrue(app.state == .runningForeground, "App was not running after the switch")
+    }
+
+    private func identified(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        let button = app.buttons[identifier]
+        if button.exists { return button }
+        let other = app.otherElements[identifier]
+        if other.exists { return other }
+        return app.descendants(matching: .any)[identifier]
+    }
+
     private func describe(_ element: XCUIElement) -> String {
         let frame = element.frame
         let value = element.value as? String ?? ""

@@ -726,7 +726,19 @@ final class MPVPlayerViewController: UIViewController {
         view.layer.addSublayer(pip.displayLayer)
         // Standalone Metal layer. It is not the view's backing layer, and its
         // delegate must not be the UIView. mpv renders on the `vo` thread.
+        // Implicit actions would schedule work that the vo-thread flush then
+        // commits. The flush must not animate or lay this view out.
         metalLayer.delegate = nil
+        metalLayer.actions = [
+            "contents": NSNull(),
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "contentsScale": NSNull(),
+            "onOrderIn": NSNull(),
+            "onOrderOut": NSNull(),
+            "sublayers": NSNull(),
+        ]
         view.layer.addSublayer(metalLayer)
         layoutPlayerSurfaces()
 
@@ -1813,8 +1825,10 @@ final class MPVPlayerViewController: UIViewController {
         let destroyCore = { [weak self, eventQueue, metalLayer] in
             queue.async {
                 eventQueue.sync {}
-                // Joins the vo thread. The layer is already off the UIView,
-                // and that thread has committed its own Core Animation work.
+                // Joins the vo thread. The layer is already off the UIView.
+                // That thread flushed its own Core Animation work before
+                // returning from the last present, and a late callback sees
+                // the seal and does not open another transaction.
                 mpv_terminate_destroy(ctx)
                 withExtendedLifetime(metalLayer) {}
                 eventQueue.async { self?.sawDeviceLossInLog = false }
@@ -1834,17 +1848,27 @@ final class MPVPlayerViewController: UIViewController {
 
     private func detachMetalLayerBeforeTeardown() {
         PlayerSurfaceThreading.assertMainThread()
-        guard metalLayer.superlayer != nil else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        metalLayer.removeFromSuperlayer()
-        CATransaction.commit()
+        // Seal before the layer leaves the view. An in-flight `nextDrawable`
+        // still flushes when it returns. The next one does not call through
+        // to Core Animation. Handoff never reaches here: a downloaded episode
+        // that replaces another file on disk keeps this layer and uses
+        // `loadfile`. A stream switching to a download does.
+        metalLayer.sealForVoThreadExit()
+        metalLayer.delegate = nil
+        if metalLayer.superlayer != nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalLayer.removeFromSuperlayer()
+            CATransaction.commit()
+        }
         // Lay the hosting view out here, on the main thread, before the vo
-        // thread is joined and exits.
+        // thread is joined and exits. This flush is the main thread's
+        // transaction. The vo thread flushes its own.
         CATransaction.flush()
     }
 
     private func reattachMetalLayerIfNeeded() {
+        metalLayer.resumeVoThreadLayerWork()
         guard metalLayer.superlayer == nil, isViewLoaded else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

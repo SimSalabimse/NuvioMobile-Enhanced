@@ -36,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
+import com.nuvio.app.core.uifixture.PLAYER_EPISODE_TAG_PREFIX
 import com.nuvio.app.features.player.skip.EMPTY_SKIP_TIMESTAMP
 import com.nuvio.app.features.player.skip.formatSecondsToHms
 import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewController
@@ -260,6 +262,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .testTag("$PLAYER_EPISODE_TAG_PREFIX${activeEpisodeNumber ?: 0}")
             .padding(end = partyPanelInset)
             .clipToBounds()
             .onSizeChanged { layoutSize = it }

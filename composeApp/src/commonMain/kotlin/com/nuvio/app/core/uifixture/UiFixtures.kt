@@ -45,6 +45,12 @@ enum class UiFixture(
     SeasonOverviewLong("season-overview-long", startsOnline = true),
     SeasonPoster("season-poster", startsOnline = true),
     /**
+     * Episode 1 plays from a remote URL. Debug builds hand the engine the
+     * bundled clip instead, so tapping the next-episode card into the
+     * downloaded episode 2 is not a local-to-local handoff.
+     */
+    NextEpisodeDownload("next-episode-download", startsOnline = true),
+    /**
      * Carrier for the UI walk. The screen id lives on [UiFixtureRequest.walkId]
      * and is registered in `UiWalkScreens`, so another fixture can be appended
      * above this entry without editing that list.
@@ -54,7 +60,7 @@ enum class UiFixture(
 
     fun launchRoute(): AppRoute? = when (this) {
         HomeOnline, HomeOffline, HomeTall, HomePlay, LongTitles, PlayerSubmitBar, PlayerSubmitBarLong,
-        PlayerSubmitBarFresh, PlayerSubmitBarTouchedInvalid,
+        PlayerSubmitBarFresh, PlayerSubmitBarTouchedInvalid, NextEpisodeDownload,
         -> null
         DetailsOnline, DetailsOffline, DetailsTall, SmartDownloads, SeasonOverview, SeasonOverviewLong, SeasonPoster -> DetailRoute(
             type = UiFixtureCatalog.SERIES_TYPE,
@@ -199,10 +205,27 @@ object UiFixtureSession {
 
 /** The bundled clip fixtures. They do not analyse, download, or write an account. */
 internal fun UiFixture?.playsBundledClip(): Boolean =
-    this == UiFixture.DownloadsPlay || this == UiFixture.HomePlay
+    this == UiFixture.DownloadsPlay || this == UiFixture.HomePlay || this == UiFixture.NextEpisodeDownload
 
 /** Elapsed time on the real player. The visible text moves while the clip plays. */
 internal const val PLAYER_ELAPSED_TAG = "player-elapsed"
+
+/** The next-episode card. The simulator taps this after episode 1 ends. */
+internal const val NEXT_EPISODE_CARD_TAG = "next-episode-card"
+
+/** `player-episode-1`, then `player-episode-2` after the card is tapped. */
+internal const val PLAYER_EPISODE_TAG_PREFIX = "player-episode-"
+
+/**
+ * The debug next-episode fixture keeps [UiFixtureCatalog.NEXT_EPISODE_STREAM_URL]
+ * as the player URL, so the downloaded episode is not a local handoff.
+ * The engine plays the bundled clip under that URL.
+ */
+internal fun fixtureEnginePlaybackUrl(activeUrl: String): String {
+    if (currentUiFixture() != UiFixture.NextEpisodeDownload) return activeUrl
+    if (activeUrl != UiFixtureCatalog.NEXT_EPISODE_STREAM_URL) return activeUrl
+    return UiFixtureCatalog.layoutClipFileUrl()
+}
 
 expect fun activeUiFixture(): UiFixture?
 

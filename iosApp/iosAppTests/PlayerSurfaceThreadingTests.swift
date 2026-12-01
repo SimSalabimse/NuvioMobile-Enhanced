@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Nuvio
 
@@ -16,6 +17,78 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 2)
+    }
+
+    func testSealedLayerIgnoresVoThreadWrites() {
+        let layer = MetalLayer()
+        layer.delegate = nil
+        let done = expectation(description: "sealed")
+        DispatchQueue.main.async {
+            layer.drawableSize = CGSize(width: 40, height: 24)
+            layer.sealForVoThreadExit()
+            DispatchQueue.global(qos: .userInitiated).async {
+                XCTAssertFalse(Thread.isMainThread)
+                layer.drawableSize = CGSize(width: 80, height: 60)
+                XCTAssertNil(layer.nextDrawable())
+                XCTAssertEqual(layer.drawableSize.width, 40)
+                XCTAssertEqual(layer.drawableSize.height, 24)
+                XCTAssertTrue(layer.refusesVoThreadLayerWork)
+                done.fulfill()
+            }
+        }
+        wait(for: [done], timeout: 3)
+    }
+
+    /// Hosts the layer the way the player does and lets a `vo`-named thread
+    /// exit after `nextDrawable`. The UIKit assert
+    /// `_AssertAutoLayoutOnAllowedThreadsOnly` aborts the process if that
+    /// thread still has a transaction when it exits. Main Thread Checker
+    /// reports the same hop.
+    func testVoThreadCanExitWhileTheLayerIsHosted() {
+        let done = expectation(description: "exited")
+        var finished = false
+        DispatchQueue.main.async {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 120, height: 80))
+            let host = UIView()
+            host.translatesAutoresizingMaskIntoConstraints = false
+            window.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: window.leadingAnchor),
+                host.topAnchor.constraint(equalTo: window.topAnchor),
+                host.widthAnchor.constraint(equalToConstant: 120),
+                host.heightAnchor.constraint(equalToConstant: 80),
+            ])
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            let layer = MetalLayer()
+            layer.delegate = nil
+            layer.actions = [
+                "contents": NSNull(),
+                "bounds": NSNull(),
+                "position": NSNull(),
+                "frame": NSNull(),
+                "contentsScale": NSNull(),
+            ]
+            layer.frame = host.bounds
+            host.layer.addSublayer(layer)
+            host.setNeedsLayout()
+            let thread = Thread {
+                layer.drawableSize = CGSize(width: 64, height: 48)
+                _ = layer.nextDrawable()
+            }
+            thread.name = "vo"
+            thread.start()
+            let deadline = Date().addingTimeInterval(3)
+            while !thread.isFinished && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            finished = thread.isFinished
+            host.layoutIfNeeded()
+            XCTAssertNotNil(host.window)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 5)
+        XCTAssertTrue(finished)
     }
 
     func testViewMutationIsAllowedOnTheMainThread() {

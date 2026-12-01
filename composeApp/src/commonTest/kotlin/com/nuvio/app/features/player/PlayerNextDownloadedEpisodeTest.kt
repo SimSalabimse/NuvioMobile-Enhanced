@@ -112,6 +112,40 @@ class PlayerNextDownloadedEpisodeTest {
     }
 
     @Test
+    fun streamedEpisodeDropsTheSurfaceForADownloadedNextEpisode() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "nuvio-next-ep-stream-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val episode2 = File(dir, "episode-2.mp4").apply { writeBytes(byteArrayOf(0, 0, 0, 2)) }
+            val episode2Uri = episode2.toURI().toString()
+            DownloadsRepository.replaceItems(
+                listOf(download("dl-2", "tt1:1:2", 2, episode2.name, episode2Uri)),
+            )
+            val streamUrl = "https://example.test/episode-1.mp4"
+            val runtime = playingEpisode1(streamUrl)
+            assertFalse(com.nuvio.app.features.downloads.isOnDiskPlaybackUrl(streamUrl))
+            runtime.playbackSnapshot = PlayerPlaybackSnapshot(
+                isLoading = false,
+                isPlaying = false,
+                isEnded = true,
+                durationMs = 1_200_000L,
+                positionMs = 1_200_000L,
+            )
+
+            runtime.playNextEpisode()
+
+            assertTrue(runtime.activeSourceUrl.contains("episode-2.mp4"), "played ${runtime.activeSourceUrl}")
+            assertFalse(runtime.activeSourceUrl.startsWith("http"))
+            assertEquals(2, runtime.activeEpisodeNumber)
+            assertFalse(runtime.localEpisodeHandoff)
+            assertNull(runtime.retainedLocalSurfaceKey)
+            assertTrue(runtime.shouldPlay)
+        } finally {
+            DownloadsRepository.clearLocalState()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun missingNextEpisodeDoesNotThrow() {
         val runtime = playingEpisode1("file:///episode-1.mp4")
         runtime.nextEpisodeInfo = null
