@@ -1884,8 +1884,7 @@ final class MPVPlayerViewController: UIViewController {
 
     static func logTeardown(_ step: String) {
         #if DEBUG
-        let wall = String(format: "%.3f", Date().timeIntervalSince1970)
-        print("NUVIO_TEARDOWN \(wall) \(step) main=\(Thread.isMainThread)")
+        NSLog("NUVIO_TEARDOWN %.3f %@ main=%d", Date().timeIntervalSince1970, step, Thread.isMainThread ? 1 : 0)
         #endif
     }
 
@@ -1912,6 +1911,13 @@ final class MPVPlayerViewController: UIViewController {
         guard uiTestReadsTeardown() else { return }
         Self.logTeardown("finish")
         let finishedAt = Date().timeIntervalSince1970
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.nuvio.player.teardown.finished" as CFString),
+            nil,
+            nil,
+            true
+        )
         let token = String(
             format: "player-teardown|%d|%.3f|%.3f",
             playerTeardownFinishCount,

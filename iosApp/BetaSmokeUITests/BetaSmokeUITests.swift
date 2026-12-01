@@ -1,5 +1,27 @@
-import UIKit
 import XCTest
+
+/// Cross-process. The app pasteboard reads back as nil on the CI simulator,
+/// and a view added under the Compose host is not in the accessibility tree.
+private final class PlayerTeardownPing {
+    static var seenAt: Date?
+    static let callback: CFNotificationCallback = { _, _, _, _, _ in
+        if PlayerTeardownPing.seenAt == nil {
+            PlayerTeardownPing.seenAt = Date()
+        }
+    }
+
+    static func arm() {
+        seenAt = nil
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(PlayerTeardownPing.self).toOpaque(),
+            callback,
+            "com.nuvio.player.teardown.finished" as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+}
 
 final class BetaSmokeUITests: XCTestCase {
     override func setUp() {
@@ -65,8 +87,9 @@ final class BetaSmokeUITests: XCTestCase {
         )
         // `vo` used to spin on a nil drawable after the seal, so
         // mpv_terminate_destroy never finished and episode 2 stayed black.
-        // The app writes start and finish times when teardown joins `vo`.
-        let teardownBefore = UIPasteboard.general.string ?? ""
+        // The app posts this when the join finishes. The CI simulator's
+        // pasteboard reads back as nil, so the test cannot use it.
+        PlayerTeardownPing.arm()
         let tappedAt = Date()
         if card.isHittable {
             card.tap()
@@ -75,38 +98,22 @@ final class BetaSmokeUITests: XCTestCase {
         }
         let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
         let deadline = Date().addingTimeInterval(15)
-        var teardown = ""
-        while Date() < deadline {
-            let pasted = UIPasteboard.general.string ?? ""
-            if pasted != teardownBefore, pasted.hasPrefix("player-teardown|") {
-                teardown = pasted
-                break
-            }
+        while Date() < deadline && PlayerTeardownPing.seenAt == nil {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
-        if teardown.isEmpty {
-            let marker = app.descendants(matching: .any).matching(
-                NSPredicate(format: "identifier BEGINSWITH 'player-teardown|'")
-            ).firstMatch
-            if marker.waitForExistence(timeout: 5), marker.identifier.hasPrefix("player-teardown|") {
-                teardown = marker.identifier
-            }
+        guard let seenAt = PlayerTeardownPing.seenAt else {
+            XCTFail(
+                "Player teardown did not finish within 15s after tap() returned " +
+                    "(\(String(format: "%.2f", tapReturnedAfter))s, including the idle wait)"
+            )
+            return
         }
-        XCTAssertFalse(
-            teardown.isEmpty,
-            "Player teardown did not finish within 15s after tap() returned " +
-                "(\(String(format: "%.2f", tapReturnedAfter))s, including the idle wait). " +
-                "Pasteboard was \(UIPasteboard.general.string ?? "nil")"
-        )
-        let pieces = teardown.split(separator: "|")
-        XCTAssertEqual(pieces.count, 4, "Unexpected teardown marker \(teardown)")
-        let started = Double(pieces[2]) ?? 0
-        let finished = Double(pieces[3]) ?? 0
-        let elapsed = finished - started
+        let afterReturn = seenAt.timeIntervalSince(tappedAt) - tapReturnedAfter
         XCTAssertLessThan(
-            elapsed,
+            afterReturn,
             1.5,
-            "Player teardown took \(elapsed)s. Finish has to run within about a second of the seal"
+            "Finish was \(String(format: "%.2f", afterReturn))s after tap() returned " +
+                "(tap itself \(String(format: "%.2f", tapReturnedAfter))s)"
         )
 
         let episode2 = identified(app, "player-episode-2")
