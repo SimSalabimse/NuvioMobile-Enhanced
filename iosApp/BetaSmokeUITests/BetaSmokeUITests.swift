@@ -64,16 +64,28 @@ final class BetaSmokeUITests: XCTestCase {
             card.waitForExistence(timeout: 90),
             "Next-episode card did not appear. Visible buttons: \(visibleButtons(app))"
         )
-        // The card button's accessibility frame is larger than the row, so a
-        // point on that button misses the click. "Next Episode" is also the
-        // player title, so that query is not one element. The episode title
-        // is the text on the row. When several match, the lowest tight frame
-        // is the card.
-        let target = onScreenText(app, "S1 E2 • Episode 2")
+        // The episode title is a static text inside the clickable row. A tap
+        // on that text does not run the row's click. The card button owns the
+        // click. When XCTest says that button is not hittable, the same point
+        // is sent to the window so the hit test reaches the row.
+        let title = onScreenText(app, "S1 E2 • Episode 2")
             ?? onScreenText(app, "Next Episode")
-            ?? card
+        let cardButton = app.buttons["next-episode-card"]
         let tappedAt = Date()
-        target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let tapped: String
+        if cardButton.exists && cardButton.isHittable {
+            cardButton.tap()
+            tapped = "button \(frameDescription(cardButton.frame))"
+        } else if let title {
+            tapWindow(app, title.frame)
+            tapped = "window \(title.label) \(frameDescription(title.frame))"
+        } else if cardButton.exists {
+            tapWindow(app, cardButton.frame)
+            tapped = "window button \(frameDescription(cardButton.frame))"
+        } else {
+            tapWindow(app, card.frame)
+            tapped = "window card \(frameDescription(card.frame))"
+        }
         let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
         let episode2 = identified(app, "player-episode-2")
         let episode2Shown = episode2.waitForExistence(timeout: 30)
@@ -81,7 +93,7 @@ final class BetaSmokeUITests: XCTestCase {
             episode2Shown,
             "Tapping the next-episode card did not open the downloaded episode. " +
                 "tap() returned in \(String(format: "%.2f", tapReturnedAfter))s. " +
-                "Tapped \(target.label) frame=\(frameDescription(target.frame)). " +
+                "Tapped \(tapped). " +
                 "Episode 1 still up: \(identified(app, "player-episode-1").exists). " +
                 "\(visibleButtons(app))"
         )
@@ -114,6 +126,14 @@ final class BetaSmokeUITests: XCTestCase {
             }
         }
         return best
+    }
+
+    private func tapWindow(_ app: XCUIApplication, _ frame: CGRect) {
+        let screen = app.frame
+        guard screen.width > 1, screen.height > 1, frame.width > 1, frame.height > 1 else { return }
+        let dx = min(max(frame.midX / screen.width, 0), 1)
+        let dy = min(max(frame.midY / screen.height, 0), 1)
+        app.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy)).tap()
     }
 
     private func frameDescription(_ frame: CGRect) -> String {
