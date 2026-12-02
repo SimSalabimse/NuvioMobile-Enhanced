@@ -1,28 +1,5 @@
 import XCTest
 
-/// Cross-process. The app pasteboard reads back as nil on the CI simulator,
-/// and a view added under the Compose host is not in the accessibility tree.
-private final class PlayerTeardownPing {
-    static var seenAt: Date?
-    static let callback: CFNotificationCallback = { _, _, _, _, _ in
-        if PlayerTeardownPing.seenAt == nil {
-            PlayerTeardownPing.seenAt = Date()
-        }
-    }
-
-    static func arm() {
-        seenAt = nil
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            nil,
-            callback,
-            "com.nuvio.player.teardown.finished" as CFString,
-            nil,
-            .deliverImmediately
-        )
-    }
-}
-
 final class BetaSmokeUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -87,9 +64,8 @@ final class BetaSmokeUITests: XCTestCase {
         )
         // `vo` used to spin on a nil drawable after the seal, so
         // mpv_terminate_destroy never finished and episode 2 stayed black.
-        // The app posts this when the join finishes. The CI simulator's
-        // pasteboard reads back as nil, so the test cannot use it.
-        PlayerTeardownPing.arm()
+        // Pasteboard and Darwin never reached this process. The app puts the
+        // same stage line on a window subview, `nuvio-teardown-stage`.
         let tappedAt = Date()
         if card.isHittable {
             card.tap()
@@ -98,30 +74,62 @@ final class BetaSmokeUITests: XCTestCase {
         }
         let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
         let deadline = Date().addingTimeInterval(15)
-        while Date() < deadline && PlayerTeardownPing.seenAt == nil {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        var stage = ""
+        var finishedAt: Date?
+        while Date() < deadline && finishedAt == nil {
+            stage = teardownStage(app)
+            if let stamp = finishStamp(in: stage), stamp >= tappedAt.timeIntervalSince1970 {
+                finishedAt = Date(timeIntervalSince1970: stamp)
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
-        guard let seenAt = PlayerTeardownPing.seenAt else {
+        let episode2 = identified(app, "player-episode-2")
+        let episode2Shown = episode2.waitForExistence(timeout: 30)
+        let episode2After = Date().timeIntervalSince(tappedAt) - tapReturnedAfter
+        if let finishedAt {
+            let afterReturn = finishedAt.timeIntervalSince(tappedAt) - tapReturnedAfter
+            XCTAssertLessThan(
+                afterReturn,
+                1.5,
+                "Finish was \(String(format: "%.2f", afterReturn))s after tap() returned " +
+                    "(tap itself \(String(format: "%.2f", tapReturnedAfter))s). Stage: \(stage)"
+            )
+        } else {
             XCTFail(
                 "Player teardown did not finish within 15s after tap() returned " +
-                    "(\(String(format: "%.2f", tapReturnedAfter))s, including the idle wait)"
+                    "(\(String(format: "%.2f", tapReturnedAfter))s, including the idle wait). " +
+                    "Episode 2 \(episode2Shown ? "shown" : "missing") at " +
+                    "\(String(format: "%.2f", episode2After))s. Stage: \(stage.isEmpty ? "(empty)" : stage)"
             )
             return
         }
-        let afterReturn = seenAt.timeIntervalSince(tappedAt) - tapReturnedAfter
-        XCTAssertLessThan(
-            afterReturn,
-            1.5,
-            "Finish was \(String(format: "%.2f", afterReturn))s after tap() returned " +
-                "(tap itself \(String(format: "%.2f", tapReturnedAfter))s)"
-        )
-
-        let episode2 = identified(app, "player-episode-2")
         XCTAssertTrue(
-            episode2.waitForExistence(timeout: 30),
+            episode2Shown,
             "Episode 2 did not start. The player may have aborted on the vo thread. \(visibleButtons(app))"
         )
         XCTAssertTrue(app.state == .runningForeground, "App was not running after the switch")
+    }
+
+    private func teardownStage(_ app: XCUIApplication) -> String {
+        let marker = identified(app, "nuvio-teardown-stage")
+        if marker.exists {
+            return "\(marker.label) \(marker.value as? String ?? "")"
+        }
+        let gate = app.otherElements["nuvio-app-gate"]
+        if gate.exists {
+            return "gate \(gate.label) \(gate.value as? String ?? "")"
+        }
+        return "marker-missing"
+    }
+
+    private func finishStamp(in log: String) -> TimeInterval? {
+        for line in log.split(separator: "\n") {
+            let parts = line.split(separator: " ")
+            guard parts.count >= 3, parts[0] == "NUVIO_TEARDOWN", parts[2] == "finish" else { continue }
+            return TimeInterval(parts[1])
+        }
+        return nil
     }
 
     private func identified(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {

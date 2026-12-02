@@ -1882,14 +1882,63 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
+    private static let teardownLogLock = NSLock()
+
     static func logTeardown(_ step: String) {
         #if DEBUG
         // `%@` on NSLog is an object. A Swift String's CVarArg is a UTF-8
-        // pointer, so the line has to be an NSString.
-        let line = "NUVIO_TEARDOWN \(String(format: "%.3f", Date().timeIntervalSince1970)) \(step) main=\(Thread.isMainThread ? 1 : 0)" as NSString
-        NSLog("%@", line)
+        // pointer, so the line has to be an NSString. xcodebuild does not
+        // show that line. The ui-sim test reads it from a window subview.
+        let text = "NUVIO_TEARDOWN \(String(format: "%.3f", Date().timeIntervalSince1970)) \(step) main=\(Thread.isMainThread ? 1 : 0)\n"
+        NSLog("%@", text as NSString)
+        guard uiTestReadsTeardown() else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("nuvio-teardown.log")
+        let payload = Data(text.utf8)
+        teardownLogLock.lock()
+        if step != "audio-deactivate-begin",
+           let handle = FileHandle(forWritingAtPath: url.path) {
+            handle.seekToEndOfFile()
+            handle.write(payload)
+            handle.synchronizeFile()
+            handle.closeFile()
+        } else {
+            FileManager.default.createFile(atPath: url.path, contents: payload)
+        }
+        teardownLogLock.unlock()
+        publishTeardownStage(text)
         #endif
     }
+
+    #if DEBUG
+    /// The Compose host hides a marker added under its view. A direct subview
+    /// of the window stays in the accessibility tree the ui-sim test reads.
+    private static var teardownStageMarker: UIView?
+
+    private static func publishTeardownStage(_ text: String) {
+        let apply = {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let windows = scenes.flatMap(\.windows)
+            let window = windows.first { $0.isKeyWindow } ?? windows.first
+            guard let window else { return }
+            let marker = teardownStageMarker ?? UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+            teardownStageMarker = marker
+            marker.isAccessibilityElement = true
+            marker.accessibilityIdentifier = "nuvio-teardown-stage"
+            marker.accessibilityLabel = text
+            marker.accessibilityValue = text
+            marker.isUserInteractionEnabled = false
+            marker.backgroundColor = .clear
+            if marker.superview !== window {
+                window.addSubview(marker)
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+    #endif
 
     #if DEBUG
     private static var playerTeardownFinishCount = 0
