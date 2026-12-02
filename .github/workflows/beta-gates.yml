@@ -239,6 +239,7 @@ jobs:
               -destination "id=${udid}" \
               -derivedDataPath build/ios-ui-sim \
               -only-testing:BetaSmokeUITests \
+              -only-testing:SubtitleTests/PlayerSurfaceThreadingTests/testSwapchainResizeFromVoDoesNotLayOutTheHostOffMain \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGN_IDENTITY= \

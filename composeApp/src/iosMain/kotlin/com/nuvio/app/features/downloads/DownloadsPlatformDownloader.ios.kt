@@ -285,14 +285,13 @@ internal actual object DownloadsPlatformDownloader {
             removePathIfExists("$destinationPath.part")
         }
 
-    actual fun resolveLocalFileUri(localFileUri: String?, destinationFileName: String): String? =
-        resolveDownloadsBaseDirectory().withAccess { downloadsDirectory ->
-            localFileUri?.toLocalPath()
-                ?.takeIf { NSFileManager.defaultManager.fileExistsAtPath(it) }
-                ?.let { path ->
-                    return@withAccess NSURL.fileURLWithPath(path).absoluteString ?: "file://$path"
-                }
-
+    actual fun resolveLocalFileUri(localFileUri: String?, destinationFileName: String): String? {
+        // A file URL that already exists is playable even when the downloads
+        // folder bookmark cannot be opened. Checking it inside that scope
+        // dropped the fixture clip, and the next-episode tap then searched
+        // the network instead of playing the file.
+        existingFileUrl(localFileUri)?.let { return it }
+        return resolveDownloadsBaseDirectory().withAccess { downloadsDirectory ->
             val fileName = destinationFileName.trim().takeIf { it.isNotBlank() }
                 ?: localFileUri?.toLocalPath()?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
                 ?: return@withAccess null
@@ -303,6 +302,7 @@ internal actual object DownloadsPlatformDownloader {
                 null
             }
         }
+    }
 
     actual fun openDownloadsDirectory(): Boolean =
         resolveDownloadsBaseDirectory().withAccess { downloadsDirectory ->
@@ -1498,12 +1498,27 @@ internal fun fileSizeOrNull(path: String): Long? {
     }
 }
 
+@OptIn(ExperimentalForeignApi::class)
+private fun existingFileUrl(localFileUri: String?): String? {
+    val path = localFileUri?.toLocalPath() ?: return null
+    if (!NSFileManager.defaultManager.fileExistsAtPath(path)) return null
+    return NSURL.fileURLWithPath(path).absoluteString ?: "file://$path"
+}
+
 private fun String.toLocalPath(): String? {
     val value = trim()
-    if (value.startsWith("file:")) {
-        return NSURL(string = value).path ?: value.removePrefix("file://")
+    if (!value.startsWith("file:")) return value.takeIf { it.isNotBlank() }
+    val afterScheme = value.substringAfter(':')
+    val path = when {
+        afterScheme.startsWith("//") -> {
+            val hostAndPath = afterScheme.removePrefix("//")
+            val slash = hostAndPath.indexOf('/')
+            if (slash < 0) null else hostAndPath.substring(slash)
+        }
+        afterScheme.startsWith("/") -> afterScheme
+        else -> "/$afterScheme"
     }
-    return value.takeIf { it.isNotBlank() }
+    return path?.takeIf { it.startsWith("/") }
 }
 
 @OptIn(ExperimentalForeignApi::class)

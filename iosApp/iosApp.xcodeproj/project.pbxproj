@@ -15,6 +15,7 @@
 		00D03D91225651D5731ABC43 /* sherpa-onnx in Frameworks */ = {isa = PBXBuildFile; productRef = E603BFE30915ECF4124745D6 /* sherpa-onnx */; };
 		C775C0E7A7F486CE63FEB866 /* SubtitlePlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C2673A436033CC351728D43 /* SubtitlePlaybackTests.swift */; };
 		A224B218F1E0C0DE00000001 /* BehaviourUploadRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A224B218F1E0C0DE00000002 /* BehaviourUploadRouteTests.swift */; };
+		C4E8A17B2F6D4C09A1B3E501 /* PlayerSurfaceThreadingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4E8A17B2F6D4C09A1B3E502 /* PlayerSurfaceThreadingTests.swift */; };
 		D2E7B4A18C6F4E3095DA1B77 /* MpvSubtitleSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8A1C3E64B2D4F7091AB6C55 /* MpvSubtitleSyncTests.swift */; };
 		E13BB6F776079BECB1C385AE /* styled.ass in Resources */ = {isa = PBXBuildFile; fileRef = 392AF87E6B301A2EF4CDCAC6 /* styled.ass */; };
 /* End PBXBuildFile section */
@@ -62,6 +63,7 @@
 		0A1B2C3D4E5F60718293A4B5 /* DownloadsWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DownloadsWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		1C2673A436033CC351728D43 /* SubtitlePlaybackTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SubtitlePlaybackTests.swift; sourceTree = "<group>"; };
 		A224B218F1E0C0DE00000002 /* BehaviourUploadRouteTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BehaviourUploadRouteTests.swift; sourceTree = "<group>"; };
+		C4E8A17B2F6D4C09A1B3E502 /* PlayerSurfaceThreadingTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PlayerSurfaceThreadingTests.swift; sourceTree = "<group>"; };
 		F8A1C3E64B2D4F7091AB6C55 /* MpvSubtitleSyncTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MpvSubtitleSyncTests.swift; sourceTree = "<group>"; };
 		392AF87E6B301A2EF4CDCAC6 /* styled.ass */ = {isa = PBXFileReference; includeInIndex = 1; path = styled.ass; sourceTree = "<group>"; };
 		75DECEA6A716ACCF256DD05C /* SubtitleTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SubtitleTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -210,6 +212,7 @@
 				F8A1C3E64B2D4F7091AB6C55 /* MpvSubtitleSyncTests.swift */,
 				1C2673A436033CC351728D43 /* SubtitlePlaybackTests.swift */,
 				A224B218F1E0C0DE00000002 /* BehaviourUploadRouteTests.swift */,
+				C4E8A17B2F6D4C09A1B3E502 /* PlayerSurfaceThreadingTests.swift */,
 			);
 			name = iosAppTests;
 			path = iosAppTests;
@@ -421,6 +424,7 @@
 				D2E7B4A18C6F4E3095DA1B77 /* MpvSubtitleSyncTests.swift in Sources */,
 				C775C0E7A7F486CE63FEB866 /* SubtitlePlaybackTests.swift in Sources */,
 				A224B218F1E0C0DE00000001 /* BehaviourUploadRouteTests.swift in Sources */,
+				C4E8A17B2F6D4C09A1B3E501 /* PlayerSurfaceThreadingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

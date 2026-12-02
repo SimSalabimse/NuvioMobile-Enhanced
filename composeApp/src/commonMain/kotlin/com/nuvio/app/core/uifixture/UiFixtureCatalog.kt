@@ -2,6 +2,7 @@ package com.nuvio.app.core.uifixture
 
 import com.nuvio.app.core.automation.AUTOMATION_CLIP_BYTES
 import com.nuvio.app.core.automation.writeAutomationBytes
+import com.nuvio.app.core.automation.writeAutomationDownloadFile
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.details.MetaDetails
@@ -367,20 +368,26 @@ internal object UiFixtureCatalog {
      * Episode 2 of [nextEpisodeShow], with the bundled clip on disk.
      * Episode 1 is not a download. Its player URL stays [NEXT_EPISODE_STREAM_URL].
      */
-    internal fun nextEpisodeDownloadItem(): DownloadItem = download(
-        now = 0L,
-        id = "fixture-dl-next-2",
-        title = "Next Episode",
-        type = SERIES_TYPE,
-        parentId = NEXT_EPISODE_SHOW_ID,
-        season = 1,
-        episode = 2,
-        episodeTitle = "Episode 2",
-        status = DownloadStatus.Completed,
-        downloaded = AUTOMATION_CLIP_BYTES.size.toLong(),
-        total = AUTOMATION_CLIP_BYTES.size.toLong(),
-        slot = 90,
-    ).withLayoutClip(videoId = NEXT_EPISODE_EPISODE_2, fileUrl = layoutClipFileUrl())
+    internal fun nextEpisodeDownloadItem(): DownloadItem {
+        // A completed download lives in the downloads folder. The tmp clip is
+        // only the stand-in the engine plays under the remote episode-1 URL.
+        val fileUrl = writeAutomationDownloadFile(LAYOUT_CLIP_FILE, AUTOMATION_CLIP_BYTES)
+            ?: layoutClipFileUrl()
+        return download(
+            now = 0L,
+            id = "fixture-dl-next-2",
+            title = "Next Episode",
+            type = SERIES_TYPE,
+            parentId = NEXT_EPISODE_SHOW_ID,
+            season = 1,
+            episode = 2,
+            episodeTitle = "Episode 2",
+            status = DownloadStatus.Completed,
+            downloaded = AUTOMATION_CLIP_BYTES.size.toLong(),
+            total = AUTOMATION_CLIP_BYTES.size.toLong(),
+            slot = 90,
+        ).withLayoutClip(videoId = NEXT_EPISODE_EPISODE_2, fileUrl = fileUrl)
+    }
 
     internal fun nextEpisodeShow(): MetaDetails = MetaDetails(
         id = NEXT_EPISODE_SHOW_ID,

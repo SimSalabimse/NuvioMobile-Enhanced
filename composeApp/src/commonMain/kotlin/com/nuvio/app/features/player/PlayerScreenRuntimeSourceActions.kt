@@ -711,7 +711,14 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(downloadItem: Downloa
 
 internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
     if (nextEpisodeCarry(args.privateSession, args.submitMode, automatic) == null) return
-    if (nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null) return
+    if (!automatic) {
+        // The card stays up while a search or countdown is running. A tap
+        // during that window used to return here, so the downloaded file
+        // never started.
+        cancelNextEpisodeAutoPlay()
+    } else if (nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null) {
+        return
+    }
     nextEpisodePreloadTriggered = false
     val playbackKey = activePlaybackKey
     val nextVideoId = nextEpisodeInfo?.takeIf { it.hasAired }?.videoId ?: return
