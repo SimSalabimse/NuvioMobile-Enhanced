@@ -64,14 +64,14 @@ final class BetaSmokeUITests: XCTestCase {
             card.waitForExistence(timeout: 90),
             "Next-episode card did not appear. Visible buttons: \(visibleButtons(app))"
         )
-        // The card button's accessibility frame is larger than the row, and
-        // the label is not hittable, so a 20% offset on that button misses
-        // the clickable row. The title text's own frame sits on the row.
-        let label = app.staticTexts["Next Episode"]
-        let episodeTitle = app.staticTexts["S1 E2 • Episode 2"]
-        let target = [label, episodeTitle, card].first {
-            $0.exists && $0.frame.width > 1 && $0.frame.height > 1
-        } ?? card
+        // The card button's accessibility frame is larger than the row, so a
+        // point on that button misses the click. "Next Episode" is also the
+        // player title, so that query is not one element. The episode title
+        // is the text on the row. When several match, the lowest tight frame
+        // is the card.
+        let target = onScreenText(app, "S1 E2 • Episode 2")
+            ?? onScreenText(app, "Next Episode")
+            ?? card
         let tappedAt = Date()
         target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
@@ -82,8 +82,6 @@ final class BetaSmokeUITests: XCTestCase {
             "Tapping the next-episode card did not open the downloaded episode. " +
                 "tap() returned in \(String(format: "%.2f", tapReturnedAfter))s. " +
                 "Tapped \(target.label) frame=\(frameDescription(target.frame)). " +
-                "Label frame=\(frameDescription(label.frame)) " +
-                "card frame=\(frameDescription(card.frame)). " +
                 "Episode 1 still up: \(identified(app, "player-episode-1").exists). " +
                 "\(visibleButtons(app))"
         )
@@ -96,6 +94,26 @@ final class BetaSmokeUITests: XCTestCase {
         let other = app.otherElements[identifier]
         if other.exists { return other }
         return app.descendants(matching: .any)[identifier]
+    }
+
+    /// One static text with this label. A query that matches the player title
+    /// and the card throws if it is read as a single element. The card is the
+    /// lower of the tight frames.
+    private func onScreenText(_ app: XCUIApplication, _ label: String) -> XCUIElement? {
+        let query = app.staticTexts.matching(NSPredicate(format: "label == %@", label))
+        let count = query.count
+        var best: XCUIElement?
+        var bestMaxY: CGFloat = -1
+        for index in 0..<count {
+            let element = query.element(boundBy: index)
+            let frame = element.frame
+            guard frame.width > 1, frame.height > 1, frame.width < 500, frame.height < 80 else { continue }
+            if frame.maxY > bestMaxY {
+                bestMaxY = frame.maxY
+                best = element
+            }
+        }
+        return best
     }
 
     private func frameDescription(_ frame: CGRect) -> String {
