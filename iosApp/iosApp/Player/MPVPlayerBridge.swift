@@ -1820,12 +1820,11 @@ final class MPVPlayerViewController: UIViewController {
             finish()
             return
         }
-        // Before the seal. `vo` is still in its render loop here. `stop`
-        // and `vid=no` make it leave that loop instead of calling
-        // `nextDrawable` until the core is destroyed. This has to use the
-        // live context: `command` is dropped once the generation bumps.
-        Self.logTeardown("stop-queued")
-        stopVideoOutputBeforeTeardown(ctx)
+        // `stop` has to finish while `nextDrawable` still returns a real
+        // drawable. Sealing first makes that call return nil. MoltenVK
+        // retries the nil and never gets back to mpv, so `stop` waits on
+        // `vo` and the destroy block queued behind it never runs. Main does
+        // not wait: `stop` can itself wait on a present that needs main.
         #if DEBUG
         Self.notePlayerTeardownStarted()
         #endif
@@ -1837,39 +1836,9 @@ final class MPVPlayerViewController: UIViewController {
         pendingLoadRequest = nil
 
         let queue = mpvQueue
-        let destroyCore = { [weak self, eventQueue, metalLayer] in
-            queue.async {
-                Self.logTeardown("event-sync-begin")
-                eventQueue.sync {}
-                Self.logTeardown("event-sync-end")
-                // Joins the vo thread. The layer is already off the UIView.
-                // A late present still runs, inside a disabled transaction,
-                // so the drawable's presented handler can free the image.
-                Self.logTeardown("terminate-begin")
-                mpv_terminate_destroy(ctx)
-                Self.logTeardown("terminate-end")
-                withExtendedLifetime(metalLayer) {}
-                eventQueue.async { self?.sawDeviceLossInLog = false }
-                finish()
-            }
-        }
-        if Thread.isMainThread {
-            detachMetalLayerBeforeTeardown()
-            destroyCore()
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.detachMetalLayerBeforeTeardown()
-                destroyCore()
-            }
-        }
-    }
-
-    /// `vo` must leave the render loop before the layer is sealed. The
-    /// context is still alive. The block runs on the mpv queue, ahead of
-    /// `mpv_terminate_destroy`, and does not block the main thread: `stop`
-    /// can wait on `vo`, and `vo` can be inside a present that needs main.
-    private func stopVideoOutputBeforeTeardown(_ ctx: OpaquePointer) {
-        onMpvQueue {
+        Self.logTeardown("stop-queued")
+        queue.async { [weak self, eventQueue, metalLayer] in
+            Self.logTeardown("stop-begin")
             let argv: [String?] = ["stop", nil]
             var cargs = argv.map { $0.flatMap { UnsafePointer<CChar>(strdup($0)) } }
             defer {
@@ -1879,6 +1848,31 @@ final class MPVPlayerViewController: UIViewController {
             }
             mpv_command(ctx, &cargs)
             mpv_set_property_string(ctx, "vid", "no")
+            Self.logTeardown("stop-end")
+            let destroyCore = {
+                queue.async {
+                    Self.logTeardown("event-sync-begin")
+                    eventQueue.sync {}
+                    Self.logTeardown("event-sync-end")
+                    // Joins the vo thread. The layer is already off the UIView.
+                    // A late present still runs, inside a disabled transaction.
+                    Self.logTeardown("terminate-begin")
+                    mpv_terminate_destroy(ctx)
+                    Self.logTeardown("terminate-end")
+                    withExtendedLifetime(metalLayer) {}
+                    eventQueue.async { self?.sawDeviceLossInLog = false }
+                    finish()
+                }
+            }
+            if Thread.isMainThread {
+                self?.detachMetalLayerBeforeTeardown()
+                destroyCore()
+            } else {
+                DispatchQueue.main.async {
+                    self?.detachMetalLayerBeforeTeardown()
+                    destroyCore()
+                }
+            }
         }
     }
 
@@ -1888,7 +1882,7 @@ final class MPVPlayerViewController: UIViewController {
         #if DEBUG
         // `%@` on NSLog is an object. A Swift String's CVarArg is a UTF-8
         // pointer, so the line has to be an NSString. xcodebuild does not
-        // show that line. The ui-sim test reads it from a window subview.
+        // show that line. The ui-sim test reads it from the gate view's label.
         let text = "NUVIO_TEARDOWN \(String(format: "%.3f", Date().timeIntervalSince1970)) \(step) main=\(Thread.isMainThread ? 1 : 0)\n"
         NSLog("%@", text as NSString)
         guard uiTestReadsTeardown() else { return }
@@ -1931,11 +1925,24 @@ final class MPVPlayerViewController: UIViewController {
             if marker.superview !== window {
                 window.addSubview(marker)
             }
+            // The window subview is not an accessibility element XCUITest
+            // can see. The gate view is. Its identifier stays put.
+            Self.applyTeardownStage(text, to: window)
         }
         if Thread.isMainThread {
             apply()
         } else {
             DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private static func applyTeardownStage(_ text: String, to view: UIView) {
+        if view.accessibilityIdentifier == "nuvio-app-gate" {
+            view.accessibilityLabel = text
+            view.accessibilityValue = text
+        }
+        for subview in view.subviews {
+            applyTeardownStage(text, to: subview)
         }
     }
     #endif

@@ -313,12 +313,12 @@ class MetalLayer: CAMetalLayer {
                 Thread.sleep(forTimeInterval: Self.suspendedIdleSleep)
             }
             releasePendingDrawable()
+            // The layer is off the window once it is detached. super.nextDrawable
+            // waits there for a drawable that does not arrive, and that wait
+            // sits on the vo thread that `mpv_terminate_destroy` joins.
+            // `stop` has already run, while this call still returned a drawable.
             guard allowsDetachedDrawable, !Thread.isMainThread else { return nil }
-            let drawable = VoThreadTransactions.performValue { super.nextDrawable() }
-            if let drawable {
-                VoThreadPresent.install(on: drawable)
-            }
-            return drawable
+            return nil
         }
         captureLock.lock()
         nextDrawableCallCount &+= 1
