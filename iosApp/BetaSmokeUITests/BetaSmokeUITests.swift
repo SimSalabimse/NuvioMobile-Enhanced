@@ -64,17 +64,16 @@ final class BetaSmokeUITests: XCTestCase {
             card.waitForExistence(timeout: 90),
             "Next-episode card did not appear. Visible buttons: \(visibleButtons(app))"
         )
-        // The card button's accessibility frame can be larger than the row.
-        // The "Next Episode" label sits on the clickable row.
+        // The card button's accessibility frame is larger than the row, and
+        // the label is not hittable, so a 20% offset on that button misses
+        // the clickable row. The title text's own frame sits on the row.
         let label = app.staticTexts["Next Episode"]
+        let episodeTitle = app.staticTexts["S1 E2 • Episode 2"]
+        let target = [label, episodeTitle, card].first {
+            $0.exists && $0.frame.width > 1 && $0.frame.height > 1
+        } ?? card
         let tappedAt = Date()
-        if label.exists && label.isHittable {
-            label.tap()
-        } else if card.isHittable {
-            card.tap()
-        } else {
-            card.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
-        }
+        target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
         let episode2 = identified(app, "player-episode-2")
         let episode2Shown = episode2.waitForExistence(timeout: 30)
@@ -82,6 +81,9 @@ final class BetaSmokeUITests: XCTestCase {
             episode2Shown,
             "Tapping the next-episode card did not open the downloaded episode. " +
                 "tap() returned in \(String(format: "%.2f", tapReturnedAfter))s. " +
+                "Tapped \(target.label) frame=\(frameDescription(target.frame)). " +
+                "Label frame=\(frameDescription(label.frame)) " +
+                "card frame=\(frameDescription(card.frame)). " +
                 "Episode 1 still up: \(identified(app, "player-episode-1").exists). " +
                 "\(visibleButtons(app))"
         )
@@ -94,6 +96,10 @@ final class BetaSmokeUITests: XCTestCase {
         let other = app.otherElements[identifier]
         if other.exists { return other }
         return app.descendants(matching: .any)[identifier]
+    }
+
+    private func frameDescription(_ frame: CGRect) -> String {
+        "(\(frame.minX),\(frame.minY) \(frame.width)x\(frame.height))"
     }
 
     private func describe(_ element: XCUIElement) -> String {

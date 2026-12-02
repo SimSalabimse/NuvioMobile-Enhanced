@@ -158,30 +158,28 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
             layer.frame = host.bounds
             host.layer.addSublayer(layer)
             host.setNeedsLayout()
+            // The size is cached for `vo` and applied on the main queue.
+            // This block is already that queue, so spinning the run loop
+            // here never runs the apply queued behind it. The check is the
+            // next main-queue block, after the apply.
             let thread = Thread {
                 layer.drawableSize = CGSize(width: 64, height: 48)
                 XCTAssertFalse(Thread.isMainThread)
                 XCTAssertEqual(layer.drawableSize.width, 64, accuracy: 0.5)
                 XCTAssertEqual(layer.drawableSize.height, 48, accuracy: 0.5)
+                DispatchQueue.main.async {
+                    XCTAssertEqual(host.offMainLayoutCount, 0)
+                    host.layoutIfNeeded()
+                    XCTAssertEqual(host.offMainLayoutCount, 0)
+                    XCTAssertEqual(layer.drawableSize.width, 64, accuracy: 0.5)
+                    XCTAssertEqual(layer.drawableSize.height, 48, accuracy: 0.5)
+                    XCTAssertTrue(Thread.isMainThread)
+                    window.isHidden = true
+                    finished.fulfill()
+                }
             }
             thread.name = "vo"
             thread.start()
-            let deadline = Date().addingTimeInterval(3)
-            while !thread.isFinished && Date() < deadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-            }
-            XCTAssertTrue(thread.isFinished)
-            XCTAssertEqual(host.offMainLayoutCount, 0)
-            let applied = Date().addingTimeInterval(1)
-            while abs(layer.drawableSize.width - 64) > 0.5 && Date() < applied {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-            }
-            host.layoutIfNeeded()
-            XCTAssertEqual(host.offMainLayoutCount, 0)
-            XCTAssertEqual(layer.drawableSize.width, 64, accuracy: 0.5)
-            XCTAssertEqual(layer.drawableSize.height, 48, accuracy: 0.5)
-            XCTAssertTrue(Thread.isMainThread)
-            finished.fulfill()
         }
         wait(for: [finished], timeout: 5)
     }
