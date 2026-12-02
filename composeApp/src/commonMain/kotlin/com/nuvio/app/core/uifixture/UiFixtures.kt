@@ -213,6 +213,9 @@ internal const val PLAYER_ELAPSED_TAG = "player-elapsed"
 /** The next-episode card. The simulator taps this after episode 1 ends. */
 internal const val NEXT_EPISODE_CARD_TAG = "next-episode-card"
 
+/** The play badge on that card. It is the hittable control that starts the next episode. */
+internal const val NEXT_EPISODE_PLAY_TAG = "next-episode-play"
+
 /** `player-episode-1`, then `player-episode-2` after the card is tapped. */
 internal const val PLAYER_EPISODE_TAG_PREFIX = "player-episode-"
 

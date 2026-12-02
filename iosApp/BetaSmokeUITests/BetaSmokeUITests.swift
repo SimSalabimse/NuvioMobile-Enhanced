@@ -64,27 +64,25 @@ final class BetaSmokeUITests: XCTestCase {
             card.waitForExistence(timeout: 90),
             "Next-episode card did not appear. Visible buttons: \(visibleButtons(app))"
         )
-        // The episode title is a static text inside the clickable row. A tap
-        // on that text does not run the row's click. The card button owns the
-        // click. When XCTest says that button is not hittable, the same point
-        // is sent to the window so the hit test reaches the row.
-        let title = onScreenText(app, "S1 E2 • Episode 2")
-            ?? onScreenText(app, "Next Episode")
+        // The title text and a window tap at that text both land on the card
+        // and leave episode 1 up. The play badge is its own clickable, so a
+        // tap on it is the same kind of button tap as the Settings tab.
+        let play = app.buttons["next-episode-play"]
         let cardButton = app.buttons["next-episode-card"]
         let tappedAt = Date()
         let tapped: String
-        if cardButton.exists && cardButton.isHittable {
+        if play.waitForExistence(timeout: 5), play.isHittable {
+            play.tap()
+            tapped = "play \(frameDescription(play.frame))"
+        } else if cardButton.exists, cardButton.isHittable {
             cardButton.tap()
-            tapped = "button \(frameDescription(cardButton.frame))"
-        } else if let title {
-            tapWindow(app, title.frame)
-            tapped = "window \(title.label) \(frameDescription(title.frame))"
-        } else if cardButton.exists {
-            tapWindow(app, cardButton.frame)
-            tapped = "window button \(frameDescription(cardButton.frame))"
+            tapped = "card \(frameDescription(cardButton.frame))"
+        } else if play.exists {
+            play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            tapped = "play-coordinate \(describe(play))"
         } else {
-            tapWindow(app, card.frame)
-            tapped = "window card \(frameDescription(card.frame))"
+            card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            tapped = "card-coordinate \(describe(card))"
         }
         let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
         let episode2 = identified(app, "player-episode-2")
@@ -106,34 +104,6 @@ final class BetaSmokeUITests: XCTestCase {
         let other = app.otherElements[identifier]
         if other.exists { return other }
         return app.descendants(matching: .any)[identifier]
-    }
-
-    /// One static text with this label. A query that matches the player title
-    /// and the card throws if it is read as a single element. The card is the
-    /// lower of the tight frames.
-    private func onScreenText(_ app: XCUIApplication, _ label: String) -> XCUIElement? {
-        let query = app.staticTexts.matching(NSPredicate(format: "label == %@", label))
-        let count = query.count
-        var best: XCUIElement?
-        var bestMaxY: CGFloat = -1
-        for index in 0..<count {
-            let element = query.element(boundBy: index)
-            let frame = element.frame
-            guard frame.width > 1, frame.height > 1, frame.width < 500, frame.height < 80 else { continue }
-            if frame.maxY > bestMaxY {
-                bestMaxY = frame.maxY
-                best = element
-            }
-        }
-        return best
-    }
-
-    private func tapWindow(_ app: XCUIApplication, _ frame: CGRect) {
-        let screen = app.frame
-        guard screen.width > 1, screen.height > 1, frame.width > 1, frame.height > 1 else { return }
-        let dx = min(max(frame.midX / screen.width, 0), 1)
-        let dy = min(max(frame.midY / screen.height, 0), 1)
-        app.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy)).tap()
     }
 
     private func frameDescription(_ frame: CGRect) -> String {
