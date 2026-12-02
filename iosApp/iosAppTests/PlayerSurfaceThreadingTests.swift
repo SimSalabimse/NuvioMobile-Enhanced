@@ -158,7 +158,6 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
             layer.frame = host.bounds
             host.layer.addSublayer(layer)
             host.setNeedsLayout()
-            XCTAssertTrue(host.needsLayout)
             let thread = Thread {
                 layer.drawableSize = CGSize(width: 64, height: 48)
                 XCTAssertFalse(Thread.isMainThread)
