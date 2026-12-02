@@ -2,8 +2,23 @@ import UIKit
 import XCTest
 @testable import Nuvio
 
+/// Records layout that the vo-thread flush used to run off the main thread.
+private final class LayoutThreadWatchView: UIView {
+    private(set) var offMainLayoutCount = 0
+
+    override func layoutSubviews() {
+        if !Thread.isMainThread {
+            offMainLayoutCount += 1
+            return
+        }
+        super.layoutSubviews()
+    }
+}
+
 final class PlayerSurfaceThreadingTests: XCTestCase {
-    func testDrawableSizeFromABackgroundQueueCommitsBeforeReturning() {
+    /// `vo` has to observe the size it just wrote. The attached layer is
+    /// updated on the main thread, not by a commit on this queue.
+    func testDrawableSizeFromABackgroundQueueIsVisibleBeforeReturning() {
         let layer = MetalLayer()
         layer.delegate = nil
         let done = expectation(description: "size")
@@ -116,6 +131,60 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
             thread.start()
         }
         wait(for: [finished], timeout: 1)
+    }
+
+    /// MoltenVK sets `drawableSize` on `vo` from `vkCreateSwapchainKHR`.
+    /// At 94022468 that setter flushed a Core Animation transaction while
+    /// the layer was still in the hosting view, so `layoutSubviews` ran on
+    /// `vo` and Auto Layout aborted. The host has pending layout. This fails
+    /// if that flush is still there.
+    func testSwapchainResizeFromVoDoesNotLayOutTheHostOffMain() {
+        let finished = expectation(description: "resize")
+        DispatchQueue.main.async {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 120, height: 80))
+            let host = LayoutThreadWatchView()
+            host.translatesAutoresizingMaskIntoConstraints = false
+            window.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: window.leadingAnchor),
+                host.topAnchor.constraint(equalTo: window.topAnchor),
+                host.widthAnchor.constraint(equalToConstant: 120),
+                host.heightAnchor.constraint(equalToConstant: 80),
+            ])
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            let layer = MetalLayer()
+            layer.delegate = nil
+            layer.frame = host.bounds
+            host.layer.addSublayer(layer)
+            host.setNeedsLayout()
+            XCTAssertTrue(host.needsLayout)
+            let thread = Thread {
+                layer.drawableSize = CGSize(width: 64, height: 48)
+                XCTAssertFalse(Thread.isMainThread)
+                XCTAssertEqual(layer.drawableSize.width, 64, accuracy: 0.5)
+                XCTAssertEqual(layer.drawableSize.height, 48, accuracy: 0.5)
+            }
+            thread.name = "vo"
+            thread.start()
+            let deadline = Date().addingTimeInterval(3)
+            while !thread.isFinished && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            XCTAssertTrue(thread.isFinished)
+            XCTAssertEqual(host.offMainLayoutCount, 0)
+            let applied = Date().addingTimeInterval(1)
+            while abs(layer.drawableSize.width - 64) > 0.5 && Date() < applied {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            host.layoutIfNeeded()
+            XCTAssertEqual(host.offMainLayoutCount, 0)
+            XCTAssertEqual(layer.drawableSize.width, 64, accuracy: 0.5)
+            XCTAssertEqual(layer.drawableSize.height, 48, accuracy: 0.5)
+            XCTAssertTrue(Thread.isMainThread)
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
     }
 
     func testViewMutationIsAllowedOnTheMainThread() {
