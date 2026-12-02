@@ -437,7 +437,7 @@ class MetalLayer: CAMetalLayer {
     /// around `super`, so the getter can still read the cache.
     private func publishGeometry(
         remember: () -> UInt,
-        current: (UInt) -> Bool,
+        current: @escaping (UInt) -> Bool,
         apply: @escaping () -> Void
     ) {
         let fromVo = !Thread.isMainThread
