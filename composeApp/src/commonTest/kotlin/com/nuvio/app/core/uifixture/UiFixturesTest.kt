@@ -14,6 +14,8 @@ import com.nuvio.app.features.player.skip.OwnTheIntroDbLedger
 import com.nuvio.app.features.player.skip.PublicMediaStatus
 import com.nuvio.app.features.player.skip.movieSegmentRows
 import com.nuvio.app.features.settings.SettingsPage
+import com.nuvio.app.features.downloads.isOnDiskPlaybackUrl
+import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.navigation.DetailRoute
 import com.nuvio.app.navigation.DownloadShowRoute
@@ -140,7 +142,31 @@ class UiFixturesTest {
         assertEquals(UiFixtureCatalog.DOWNLOADS_SEASON_SHOW_ID, playRoute.showId)
         assertTrue(UiFixture.DownloadsPlay.playsBundledClip())
         assertTrue(UiFixture.HomePlay.playsBundledClip())
+        assertTrue(UiFixture.NextEpisodeDownload.playsBundledClip())
         assertFalse(UiFixture.DownloadsSeason.playsBundledClip())
+        assertEquals(UiFixture.NextEpisodeDownload, parseUiFixtureLaunch("next-episode-download"))
+        assertNull(UiFixture.NextEpisodeDownload.launchRoute())
+        assertFalse(isOnDiskPlaybackUrl(UiFixtureCatalog.NEXT_EPISODE_STREAM_URL))
+        assertEquals(
+            UiFixtureCatalog.NEXT_EPISODE_STREAM_URL,
+            fixtureEnginePlaybackUrl(UiFixtureCatalog.NEXT_EPISODE_STREAM_URL),
+        )
+        UiFixtureSession.testFixture = UiFixture.NextEpisodeDownload
+        try {
+            val standIn = fixtureEnginePlaybackUrl(UiFixtureCatalog.NEXT_EPISODE_STREAM_URL)
+            assertTrue(standIn.startsWith("file:"), standIn)
+            assertEquals(
+                "https://example.test/other.mp4",
+                fixtureEnginePlaybackUrl("https://example.test/other.mp4"),
+            )
+            val route = UiFixtureCatalog.nextEpisodePlayerRoute()
+            val launch = PlayerLaunchStore.get(route.launchId)
+            assertEquals(UiFixtureCatalog.NEXT_EPISODE_STREAM_URL, launch?.sourceUrl)
+            assertEquals(1, launch?.episodeNumber)
+            assertEquals(UiFixtureCatalog.NEXT_EPISODE_SHOW_ID, launch?.parentMetaId)
+        } finally {
+            UiFixtureSession.testFixture = null
+        }
         assertTrue(UiFixture.DownloadsPlay.usesFixtureLedger())
         val harbor = with(UiFixtureCatalog) {
             WatchProgressEntry(

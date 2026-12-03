@@ -25,6 +25,17 @@ actual fun uiTestSkipsOnboarding(): Boolean = skipsOnboardingForLaunch(Platform.
     NSProcessInfo.processInfo.arguments.map { it.toString() }
 }
 
+private var fixturePlayNext: (() -> Unit)? = null
+
+internal actual fun bindUiFixturePlayNext(play: (() -> Unit)?) {
+    fixturePlayNext = play
+}
+
+/** The fixture button in the iOS host calls this. It is a no-op until the player binds it. */
+fun uiFixturePlayNext() {
+    fixturePlayNext?.invoke()
+}
+
 @OptIn(ExperimentalNativeApi::class)
 actual fun activeUiFixture(): UiFixture? {
     val decision = decideUiFixture(Platform.isDebugBinary) {

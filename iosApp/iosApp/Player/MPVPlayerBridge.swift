@@ -726,7 +726,19 @@ final class MPVPlayerViewController: UIViewController {
         view.layer.addSublayer(pip.displayLayer)
         // Standalone Metal layer. It is not the view's backing layer, and its
         // delegate must not be the UIView. mpv renders on the `vo` thread.
+        // Implicit actions would schedule work that the vo-thread flush then
+        // commits. The flush must not animate or lay this view out.
         metalLayer.delegate = nil
+        metalLayer.actions = [
+            "contents": NSNull(),
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "contentsScale": NSNull(),
+            "onOrderIn": NSNull(),
+            "onOrderOut": NSNull(),
+            "sublayers": NSNull(),
+        ]
         view.layer.addSublayer(metalLayer)
         layoutPlayerSurfaces()
 
@@ -1792,16 +1804,30 @@ final class MPVPlayerViewController: UIViewController {
 
     private func teardownMpvCore(completion: (() -> Void)? = nil) {
         let finish: () -> Void = {
-            if Thread.isMainThread {
+            let done = {
+                #if DEBUG
+                Self.markPlayerTeardownFinished()
+                #endif
                 completion?()
+            }
+            if Thread.isMainThread {
+                done()
             } else {
-                DispatchQueue.main.async { completion?() }
+                DispatchQueue.main.async { done() }
             }
         }
         guard let ctx = mpv else {
             finish()
             return
         }
+        // `stop` has to finish while `nextDrawable` still returns a real
+        // drawable. Sealing first makes that call return nil. MoltenVK
+        // retries the nil and never gets back to mpv, so `stop` waits on
+        // `vo` and the destroy block queued behind it never runs. Main does
+        // not wait: `stop` can itself wait on a present that needs main.
+        #if DEBUG
+        Self.notePlayerTeardownStarted()
+        #endif
         mpv = nil
         bumpMpvGeneration()
         mpv_set_wakeup_callback(ctx, nil, nil)
@@ -1810,41 +1836,196 @@ final class MPVPlayerViewController: UIViewController {
         pendingLoadRequest = nil
 
         let queue = mpvQueue
-        let destroyCore = { [weak self, eventQueue, metalLayer] in
-            queue.async {
-                eventQueue.sync {}
-                // Joins the vo thread. The layer is already off the UIView,
-                // and that thread has committed its own Core Animation work.
-                mpv_terminate_destroy(ctx)
-                withExtendedLifetime(metalLayer) {}
-                eventQueue.async { self?.sawDeviceLossInLog = false }
-                finish()
+        Self.logTeardown("stop-queued")
+        queue.async { [weak self, eventQueue, metalLayer] in
+            Self.logTeardown("stop-begin")
+            let argv: [String?] = ["stop", nil]
+            var cargs = argv.map { $0.flatMap { UnsafePointer<CChar>(strdup($0)) } }
+            defer {
+                for ptr in cargs where ptr != nil {
+                    free(UnsafeMutablePointer(mutating: ptr!))
+                }
             }
-        }
-        if Thread.isMainThread {
-            detachMetalLayerBeforeTeardown()
-            destroyCore()
-        } else {
-            DispatchQueue.main.async { [weak self] in
+            mpv_command(ctx, &cargs)
+            mpv_set_property_string(ctx, "vid", "no")
+            Self.logTeardown("stop-end")
+            let destroyCore = {
+                queue.async {
+                    Self.logTeardown("event-sync-begin")
+                    eventQueue.sync {}
+                    Self.logTeardown("event-sync-end")
+                    // Joins the vo thread. The layer is already off the UIView.
+                    // A late present still runs, inside a disabled transaction.
+                    Self.logTeardown("terminate-begin")
+                    mpv_terminate_destroy(ctx)
+                    Self.logTeardown("terminate-end")
+                    withExtendedLifetime(metalLayer) {}
+                    eventQueue.async { self?.sawDeviceLossInLog = false }
+                    finish()
+                }
+            }
+            if Thread.isMainThread {
                 self?.detachMetalLayerBeforeTeardown()
                 destroyCore()
+            } else {
+                DispatchQueue.main.async {
+                    self?.detachMetalLayerBeforeTeardown()
+                    destroyCore()
+                }
             }
         }
     }
+
+    private static let teardownLogLock = NSLock()
+
+    static func logTeardown(_ step: String) {
+        #if DEBUG
+        // `%@` on NSLog is an object. A Swift String's CVarArg is a UTF-8
+        // pointer, so the line has to be an NSString. xcodebuild does not
+        // show that line. The ui-sim test reads it from the gate view's label.
+        let text = "NUVIO_TEARDOWN \(String(format: "%.3f", Date().timeIntervalSince1970)) \(step) main=\(Thread.isMainThread ? 1 : 0)\n"
+        NSLog("%@", text as NSString)
+        guard uiTestReadsTeardown() else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("nuvio-teardown.log")
+        let payload = Data(text.utf8)
+        teardownLogLock.lock()
+        if step != "audio-deactivate-begin",
+           let handle = FileHandle(forWritingAtPath: url.path) {
+            handle.seekToEndOfFile()
+            handle.write(payload)
+            handle.synchronizeFile()
+            handle.closeFile()
+        } else {
+            FileManager.default.createFile(atPath: url.path, contents: payload)
+        }
+        teardownLogLock.unlock()
+        publishTeardownStage(text)
+        #endif
+    }
+
+    #if DEBUG
+    /// The Compose host hides a marker added under its view. A direct subview
+    /// of the window stays in the accessibility tree the ui-sim test reads.
+    private static var teardownStageMarker: UIView?
+
+    private static func publishTeardownStage(_ text: String) {
+        let apply = {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let windows = scenes.flatMap(\.windows)
+            let window = windows.first { $0.isKeyWindow } ?? windows.first
+            guard let window else { return }
+            let marker = teardownStageMarker ?? UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+            teardownStageMarker = marker
+            marker.isAccessibilityElement = true
+            marker.accessibilityIdentifier = "nuvio-teardown-stage"
+            marker.accessibilityLabel = text
+            marker.accessibilityValue = text
+            marker.isUserInteractionEnabled = false
+            marker.backgroundColor = .clear
+            if marker.superview !== window {
+                window.addSubview(marker)
+            }
+            // The window subview is not an accessibility element XCUITest
+            // can see. The gate view is. Its identifier stays put.
+            Self.applyTeardownStage(text, to: window)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private static func applyTeardownStage(_ text: String, to view: UIView) {
+        if view.accessibilityIdentifier == "nuvio-app-gate" {
+            view.accessibilityLabel = text
+            view.accessibilityValue = text
+        }
+        for subview in view.subviews {
+            applyTeardownStage(text, to: subview)
+        }
+    }
+    #endif
+
+    #if DEBUG
+    private static var playerTeardownFinishCount = 0
+    private static var playerTeardownStartedAt: TimeInterval = 0
+
+    /// Only the ui-sim launch reads this. An accessibility node was not
+    /// visible to that test within a second, and a one-second query on this
+    /// runner is shorter than one snapshot. The pasteboard is shared with
+    /// the test process. The two times are the start of teardown and the
+    /// moment `vo` has been joined.
+    private static func uiTestReadsTeardown() -> Bool {
+        ProcessInfo.processInfo.arguments.contains("-uiTestSkipOnboarding")
+    }
+
+    private static func notePlayerTeardownStarted() {
+        guard uiTestReadsTeardown() else { return }
+        playerTeardownStartedAt = Date().timeIntervalSince1970
+    }
+
+    private static func markPlayerTeardownFinished() {
+        playerTeardownFinishCount += 1
+        guard uiTestReadsTeardown() else { return }
+        Self.logTeardown("finish")
+        let finishedAt = Date().timeIntervalSince1970
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.nuvio.player.teardown.finished" as CFString),
+            nil,
+            nil,
+            true
+        )
+        let token = String(
+            format: "player-teardown|%d|%.3f|%.3f",
+            playerTeardownFinishCount,
+            playerTeardownStartedAt,
+            finishedAt
+        )
+        UIPasteboard.general.string = token
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? scenes.flatMap(\.windows).first
+        guard let window else { return }
+        let host = window.rootViewController?.view ?? window
+        let marker = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        marker.isAccessibilityElement = true
+        marker.accessibilityTraits = .staticText
+        marker.accessibilityIdentifier = token
+        marker.accessibilityLabel = token
+        marker.isUserInteractionEnabled = false
+        marker.backgroundColor = .clear
+        host.addSubview(marker)
+        host.bringSubviewToFront(marker)
+        UIAccessibility.post(notification: .layoutChanged, argument: marker)
+    }
+    #endif
 
     private func detachMetalLayerBeforeTeardown() {
         PlayerSurfaceThreading.assertMainThread()
-        guard metalLayer.superlayer != nil else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        metalLayer.removeFromSuperlayer()
-        CATransaction.commit()
-        // Lay the hosting view out here, on the main thread, before the vo
-        // thread is joined and exits.
-        CATransaction.flush()
+        // Seal before the layer leaves the view. An in-flight `nextDrawable`
+        // still flushes when it returns. The next one does not call through
+        // to Core Animation. Handoff never reaches here: a downloaded episode
+        // that replaces another file on disk keeps this layer and uses
+        // `loadfile`. A stream switching to a download does.
+        metalLayer.sealForVoThreadExit()
+        metalLayer.delegate = nil
+        if metalLayer.superlayer != nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalLayer.removeFromSuperlayer()
+            CATransaction.commit()
+        }
+        metalLayer.markDetachedFromView()
+        // Do not flush here. `CATransaction.flush` waits for every thread
+        // that is inside a commit, including `vo` in `present`, so the main
+        // thread blocks and the join never runs. This commit is the main
+        // thread's. `vo` flushes its own transaction before it returns.
+        Self.logTeardown("layer-detached")
     }
 
     private func reattachMetalLayerIfNeeded() {
+        metalLayer.resumeVoThreadLayerWork()
         guard metalLayer.superlayer == nil, isViewLoaded else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2699,24 +2880,37 @@ final class MPVPlayerViewController: UIViewController {
             nowPlayingController.invalidate()
         }
         clearPlaybackError()
-        if !isEmbeddedPreviewMode {
-            deactivateAudioSession()
-        }
         isPlayerDestroyed = true
         isRecoveringFromDeviceLoss = false
         releaseGpuProbeResources()
         flushPendingCoalescedLog()
-        teardownMpvCore { [weak self] in
-            guard let self else {
+        let finishTeardown: () -> Void = { [weak self] in
+            self?.teardownMpvCore { [weak self] in
+                guard let self else {
+                    completion?()
+                    return
+                }
+                let waiters = self.teardownWaiters
+                self.teardownWaiters = []
+                self.teardownFinished = true
+                Self.livePlayers.removeAll { $0.value == nil || $0.value === self }
                 completion?()
-                return
+                waiters.forEach { $0() }
             }
-            let waiters = self.teardownWaiters
-            self.teardownWaiters = []
-            self.teardownFinished = true
-            Self.livePlayers.removeAll { $0.value == nil || $0.value === self }
-            completion?()
-            waiters.forEach { $0() }
+        }
+        // `setActive(false)` talks to mediaserverd and can block the caller.
+        // The main thread has to stay free: the teardown completion, and the
+        // next episode's player, are dispatched there.
+        if isEmbeddedPreviewMode {
+            finishTeardown()
+        } else {
+            Self.logTeardown("audio-deactivate-begin")
+            let controller = audioSessionController
+            DispatchQueue.global(qos: .userInitiated).async {
+                controller.deactivate()
+                Self.logTeardown("audio-deactivate-end")
+                DispatchQueue.main.async(execute: finishTeardown)
+            }
         }
     }
 

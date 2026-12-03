@@ -17,6 +17,51 @@ enum PlayerSurfaceThreading {
     }
 }
 
+/// Core Animation work mpv does on its `vo` thread.
+///
+/// `commit` and `flush` on a thread that is not main lay out every UIView
+/// still attached above the layer. `ComposeContainerView.layoutSubviews`
+/// then runs off the main thread and Auto Layout aborts. Callers flush only
+/// after the layer has left the view. A nested call only commits, so a flush
+/// cannot close the transaction that is still open around it.
+enum VoThreadTransactions {
+    private static let depthKey = "nuvio.voTransactionDepth"
+
+    static func perform(_ body: () -> Void) {
+        _ = performValue(body)
+    }
+
+    static func performValue<T>(_ body: () -> T) -> T {
+        guard !Thread.isMainThread else { return body() }
+        let depth = currentDepth()
+        Thread.current.threadDictionary[depthKey] = NSNumber(value: depth + 1)
+        defer {
+            Thread.current.threadDictionary[depthKey] = NSNumber(value: depth)
+            if depth == 0 {
+                CATransaction.flush()
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let value = body()
+        CATransaction.commit()
+        return value
+    }
+
+    /// Clears a transaction left by something that did not go through `perform`.
+    /// Does nothing while a `perform` call is still open.
+    static func flushIfIdle() {
+        guard !Thread.isMainThread else { return }
+        if currentDepth() == 0 {
+            CATransaction.flush()
+        }
+    }
+
+    private static func currentDepth() -> Int {
+        (Thread.current.threadDictionary[depthKey] as? NSNumber)?.intValue ?? 0
+    }
+}
+
 class MetalLayer: CAMetalLayer {
     weak var pictureInPictureSink: PlayerPictureInPictureController?
     private let pictureInPictureLock = NSLock()
@@ -141,19 +186,279 @@ class MetalLayer: CAMetalLayer {
 
     var onPreferredDrawableSizeRestored: ((CGSize, CGSize) -> Void)?
 
+    private let teardownLock = NSLock()
+    private var sealedForVoThreadExit = false
+    private var detachedFromView = false
+
+    /// Main thread, before the layer leaves the view and before `vo` is joined.
+    func sealForVoThreadExit() {
+        teardownLock.lock()
+        sealedForVoThreadExit = true
+        teardownLock.unlock()
+    }
+
+    /// Main thread, after `removeFromSuperlayer`. A sealed layer that is
+    /// still in the view must not allocate a drawable: that flush can lay
+    /// the hosting UIView out on `vo`. Once it is detached, a real drawable
+    /// lets MoltenVK return to mpv so `stop` can end the render loop.
+    func markDetachedFromView() {
+        teardownLock.lock()
+        detachedFromView = true
+        teardownLock.unlock()
+    }
+
+    /// The same layer is put back after a GPU-loss rebuild. Teardown joins
+    /// `vo` before this runs, so the new `vo` thread is the next writer.
+    func resumeVoThreadLayerWork() {
+        teardownLock.lock()
+        sealedForVoThreadExit = false
+        detachedFromView = false
+        teardownLock.unlock()
+    }
+
+    var refusesVoThreadLayerWork: Bool {
+        teardownLock.lock()
+        defer { teardownLock.unlock() }
+        return sealedForVoThreadExit
+    }
+
+    private var allowsDetachedDrawable: Bool {
+        teardownLock.lock()
+        defer { teardownLock.unlock() }
+        return sealedForVoThreadExit && detachedFromView
+    }
+
+    private let geometryLock = NSLock()
+    private var publishedDrawableSize: CGSize?
+    private var publishedDrawableTicket: UInt = 0
+    private var publishedBounds: CGRect?
+    private var publishedBoundsTicket: UInt = 0
+    private var publishedPosition: CGPoint?
+    private var publishedPositionTicket: UInt = 0
+    private var publishedContentsScale: CGFloat?
+    private var publishedContentsScaleTicket: UInt = 0
+
+    /// True only once this layer has left every UIView. A commit before that
+    /// runs `layoutSubviews` on `vo`.
+    func voMayCommitTransaction() -> Bool {
+        guard !Thread.isMainThread else { return false }
+        teardownLock.lock()
+        let detached = detachedFromView
+        teardownLock.unlock()
+        guard detached else { return false }
+        return !isInUIViewLayerTree()
+    }
+
+    private func isInUIViewLayerTree() -> Bool {
+        var current: CALayer? = self
+        while let layer = current {
+            if layer.delegate is UIView { return true }
+            current = layer.superlayer
+        }
+        return false
+    }
+
     override var drawableSize: CGSize {
-        get { return super.drawableSize }
-        set {
-            guard Int(newValue.width) > 1 && Int(newValue.height) > 1 else { return }
-            // MoltenVK writes this from the vo thread. Commit that write
-            // before returning so the thread's exit has nothing to lay out.
-            if let preferred = preferredDrawableSize,
-               newValue.width < preferred.width || newValue.height < preferred.height {
-                withoutLeakingVoTransaction { super.drawableSize = preferred }
-                onPreferredDrawableSizeRestored?(newValue, preferred)
-                return
+        get {
+            if !Thread.isMainThread {
+                geometryLock.lock()
+                let cached = publishedDrawableSize
+                geometryLock.unlock()
+                if let cached { return cached }
             }
-            withoutLeakingVoTransaction { super.drawableSize = newValue }
+            return super.drawableSize
+        }
+        set { publishDrawableSize(newValue) }
+    }
+
+    override var bounds: CGRect {
+        get {
+            if !Thread.isMainThread {
+                geometryLock.lock()
+                let cached = publishedBounds
+                geometryLock.unlock()
+                if let cached { return cached }
+            }
+            return super.bounds
+        }
+        set { publishBounds(newValue) }
+    }
+
+    override var position: CGPoint {
+        get {
+            if !Thread.isMainThread {
+                geometryLock.lock()
+                let cached = publishedPosition
+                geometryLock.unlock()
+                if let cached { return cached }
+            }
+            return super.position
+        }
+        set { publishPosition(newValue) }
+    }
+
+    override var contentsScale: CGFloat {
+        get {
+            if !Thread.isMainThread {
+                geometryLock.lock()
+                let cached = publishedContentsScale
+                geometryLock.unlock()
+                if let cached { return cached }
+            }
+            return super.contentsScale
+        }
+        set { publishContentsScale(newValue) }
+    }
+
+    override var contents: Any? {
+        get { return super.contents }
+        set { publishContents(newValue) }
+    }
+
+    /// MoltenVK writes `drawableSize` from `vo` inside `vkCreateSwapchainKHR`.
+    /// The write is remembered for that thread and applied on main. Doing it
+    /// here, inside a flushed transaction, lays the hosting view out on `vo`.
+    private func publishDrawableSize(_ requested: CGSize) {
+        guard Int(requested.width) > 1 && Int(requested.height) > 1 else { return }
+        let applied: CGSize
+        let restore: (CGSize, CGSize)?
+        if let preferred = preferredDrawableSize,
+           requested.width < preferred.width || requested.height < preferred.height {
+            applied = preferred
+            restore = (requested, preferred)
+        } else {
+            applied = requested
+            restore = nil
+        }
+        let fromVo = !Thread.isMainThread
+        guard !fromVo || !refusesVoThreadLayerWork else { return }
+        geometryLock.lock()
+        publishedDrawableSize = applied
+        publishedDrawableTicket &+= 1
+        let ticket = publishedDrawableTicket
+        geometryLock.unlock()
+        let apply = {
+            guard self.drawableTicketStill(ticket) else { return }
+            // A write queued by `vo` is dropped once teardown has sealed the
+            // layer. A main-thread write still applies.
+            guard !fromVo || !self.refusesVoThreadLayerWork else { return }
+            self.applyDrawableSizeOnMain(applied)
+            if let restore {
+                self.onPreferredDrawableSizeRestored?(restore.0, restore.1)
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard self != nil else { return }
+                apply()
+            }
+        }
+    }
+
+    private func drawableTicketStill(_ ticket: UInt) -> Bool {
+        geometryLock.lock()
+        let current = publishedDrawableTicket == ticket
+        geometryLock.unlock()
+        return current
+    }
+
+    private func applyDrawableSizeOnMain(_ size: CGSize) {
+        super.drawableSize = size
+    }
+
+    private func publishBounds(_ requested: CGRect) {
+        publishGeometry(
+            remember: {
+                self.publishedBounds = requested
+                self.publishedBoundsTicket &+= 1
+                return self.publishedBoundsTicket
+            },
+            current: { self.publishedBoundsTicket == $0 },
+            apply: { self.applyBoundsOnMain(requested) }
+        )
+    }
+
+    private func applyBoundsOnMain(_ rect: CGRect) {
+        super.bounds = rect
+    }
+
+    private func publishPosition(_ requested: CGPoint) {
+        publishGeometry(
+            remember: {
+                self.publishedPosition = requested
+                self.publishedPositionTicket &+= 1
+                return self.publishedPositionTicket
+            },
+            current: { self.publishedPositionTicket == $0 },
+            apply: { self.applyPositionOnMain(requested) }
+        )
+    }
+
+    private func applyPositionOnMain(_ point: CGPoint) {
+        super.position = point
+    }
+
+    private func publishContentsScale(_ requested: CGFloat) {
+        publishGeometry(
+            remember: {
+                self.publishedContentsScale = requested
+                self.publishedContentsScaleTicket &+= 1
+                return self.publishedContentsScaleTicket
+            },
+            current: { self.publishedContentsScaleTicket == $0 },
+            apply: { self.applyContentsScaleOnMain(requested) }
+        )
+    }
+
+    private func applyContentsScaleOnMain(_ scale: CGFloat) {
+        super.contentsScale = scale
+    }
+
+    private func publishContents(_ requested: Any?) {
+        guard Thread.isMainThread || !refusesVoThreadLayerWork else { return }
+        if Thread.isMainThread {
+            applyContentsOnMain(requested)
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.refusesVoThreadLayerWork else { return }
+            self.applyContentsOnMain(requested)
+        }
+    }
+
+    private func applyContentsOnMain(_ value: Any?) {
+        super.contents = value
+    }
+
+    /// `remember` and `current` run under `geometryLock` only for the ticket
+    /// update. `apply` runs on the main thread and must not take that lock
+    /// around `super`, so the getter can still read the cache.
+    private func publishGeometry(
+        remember: () -> UInt,
+        current: @escaping (UInt) -> Bool,
+        apply: @escaping () -> Void
+    ) {
+        let fromVo = !Thread.isMainThread
+        guard !fromVo || !refusesVoThreadLayerWork else { return }
+        geometryLock.lock()
+        let ticket = remember()
+        geometryLock.unlock()
+        let run = {
+            self.geometryLock.lock()
+            let still = current(ticket)
+            self.geometryLock.unlock()
+            guard still, !fromVo || !self.refusesVoThreadLayerWork else { return }
+            apply()
+        }
+        if Thread.isMainThread {
+            run()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard self != nil else { return }
+                run()
+            }
         }
     }
 
@@ -195,6 +500,26 @@ class MetalLayer: CAMetalLayer {
     }
 
     override func nextDrawable() -> CAMetalDrawable? {
+        if refusesVoThreadLayerWork {
+            if voMayCommitTransaction() {
+                // The layer is off the view, so this flush cannot lay one out.
+                VoThreadTransactions.flushIfIdle()
+            }
+            if !Thread.isMainThread {
+                // MoltenVK retries a nil drawable without returning to mpv.
+                // Sleep so that retry is not a hot loop. A permanent nil
+                // still never gets back to mpv, and `mpv_terminate_destroy`
+                // does not finish.
+                Thread.sleep(forTimeInterval: Self.suspendedIdleSleep)
+            }
+            releasePendingDrawable()
+            // The layer is off the window once it is detached. super.nextDrawable
+            // waits there for a drawable that does not arrive, and that wait
+            // sits on the vo thread that `mpv_terminate_destroy` joins.
+            // `stop` has already run, while this call still returned a drawable.
+            guard allowsDetachedDrawable, !Thread.isMainThread else { return nil }
+            return nil
+        }
         captureLock.lock()
         nextDrawableCallCount &+= 1
         if isRenderingSuspended {
@@ -219,12 +544,14 @@ class MetalLayer: CAMetalLayer {
         pictureInPictureLock.lock()
         let observerGeneration = presentationObserver?.generation
         pictureInPictureLock.unlock()
-        // mpv calls this on the `vo` thread. nextDrawable opens an implicit
-        // CATransaction. When that thread exits (next episode tears the
-        // player down), Core Animation commits it and lays out the hosting
-        // UIView. Auto Layout then asserts off the main thread
-        // (_AssertAutoLayoutOnAllowedThreadsOnly). Commit before returning.
-        let drawable = withoutLeakingVoTransaction { super.nextDrawable() }
+        // While this layer is in a UIView, do not commit or flush here.
+        // MoltenVK's swapchain resize used to flush `drawableSize` on `vo`,
+        // and that flush laid `ComposeContainerView` out off the main thread.
+        // Geometry writes are applied on main. A detached layer may still
+        // commit: nothing above it is a UIView.
+        let drawable = voMayCommitTransaction()
+            ? VoThreadTransactions.performValue { super.nextDrawable() }
+            : super.nextDrawable()
         if let drawable {
             VoThreadPresent.install(on: drawable)
             attachPresentationObserver(to: drawable, generation: observerGeneration)
@@ -304,28 +631,6 @@ class MetalLayer: CAMetalLayer {
         return drawable
     }
 
-    /// Layer writes from mpv's `vo` thread must not leave an implicit
-    /// transaction for `CA::Transaction::release_thread` to commit.
-    private func withoutLeakingVoTransaction(_ body: () -> Void) {
-        guard !Thread.isMainThread else {
-            body()
-            return
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        body()
-        CATransaction.commit()
-    }
-
-    private func withoutLeakingVoTransaction<T>(_ body: () -> T) -> T {
-        guard !Thread.isMainThread else { return body() }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let value = body()
-        CATransaction.commit()
-        return value
-    }
-
     private func deliverPresented(_ drawable: CAMetalDrawable, handler: @escaping (CAMetalDrawable) -> Void) {
         if Thread.isMainThread {
             handler(drawable)
@@ -344,11 +649,11 @@ class MetalLayer: CAMetalLayer {
     }
 }
 
-/// `present` runs on the vo thread after `nextDrawable` returns. Commit that
-/// transaction too, or the thread's exit lays out the UIView above this layer.
+/// `present` runs on the vo thread after `nextDrawable` returns. Commit and
+/// flush that transaction too, or the thread's exit lays out the UIView
+/// above this layer. MoltenVK also calls the timed present selectors.
 private enum VoThreadPresent {
     static var installed = false
-    static var original: IMP?
     static let lock = NSLock()
 
     static func install(on drawable: CAMetalDrawable) {
@@ -356,25 +661,49 @@ private enum VoThreadPresent {
         defer { lock.unlock() }
         guard !installed else { return }
         guard let cls = object_getClass(drawable) else { return }
-        let selector = NSSelectorFromString("present")
-        guard let method = class_getInstanceMethod(cls, selector) else { return }
-        original = method_getImplementation(method)
-        guard original != nil else { return }
+        let present = NSSelectorFromString("present")
+        guard class_getInstanceMethod(cls, present) != nil else { return }
         installed = true
+        wrapPlain(cls, present)
+        wrapTimed(cls, NSSelectorFromString("presentAfterMinimumDuration:"))
+        wrapTimed(cls, NSSelectorFromString("presentAtTime:"))
+    }
+
+    private static func wrapPlain(_ cls: AnyClass, _ selector: Selector) {
+        guard let method = class_getInstanceMethod(cls, selector) else { return }
+        let original = method_getImplementation(method)
+        let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector) -> Void).self)
         let block: @convention(block) (AnyObject) -> Void = { object in
-            let call = unsafeBitCast(
-                original,
-                to: (@convention(c) (AnyObject, Selector) -> Void).self
-            )
-            if Thread.isMainThread {
-                call(object, selector)
-                return
-            }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            call(object, selector)
-            CATransaction.commit()
+            present({ call(object, selector) }, layer: (object as? CAMetalDrawable)?.layer)
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+
+    private static func wrapTimed(_ cls: AnyClass, _ selector: Selector) {
+        guard let method = class_getInstanceMethod(cls, selector) else { return }
+        guard let encoding = method_getTypeEncoding(method) else { return }
+        guard String(cString: encoding).contains("d") else { return }
+        let original = method_getImplementation(method)
+        let call = unsafeBitCast(
+            original,
+            to: (@convention(c) (AnyObject, Selector, CFTimeInterval) -> Void).self
+        )
+        let block: @convention(block) (AnyObject, CFTimeInterval) -> Void = { object, time in
+            present({ call(object, selector, time) }, layer: (object as? CAMetalDrawable)?.layer)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+
+    private static func present(_ call: () -> Void, layer: CALayer?) {
+        // Still present after the layer is sealed. Dropping the drawable
+        // leaves MoltenVK waiting on the presented handler, and the next
+        // acquire never returns, so teardown cannot join `vo`. The
+        // transaction runs only once the layer has left the UIView. A flush
+        // while it is attached lays that view out on `vo`.
+        if (layer as? MetalLayer)?.voMayCommitTransaction() == true {
+            VoThreadTransactions.perform(call)
+        } else {
+            call()
+        }
     }
 }

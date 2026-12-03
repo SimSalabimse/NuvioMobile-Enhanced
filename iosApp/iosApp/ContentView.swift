@@ -407,6 +407,7 @@ final class RootComposeViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        installFixturePlayNextButton()
         refreshContainingTabBarVisibility()
         refreshImmersiveSystemUI()
         updateInteractivePopGesture()
@@ -418,6 +419,39 @@ final class RootComposeViewController: UIViewController {
         if let tabBarController {
             onTabBarControllerAvailable?(tabBarController)
         }
+    }
+
+    /// Compose does not expose a hittable next-episode control to XCTest.
+    /// This UIKit button sits above the host and runs the card's play action.
+    /// A button at the top edge was covered, so this one is in the middle.
+    private func installFixturePlayNextButton() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-NuvioUiFixture"),
+              arguments.indices.contains(flag + 1),
+              arguments[flag + 1] == "next-episode-download",
+              let host = view.window else { return }
+        if let existing = host.subviews.first(where: { $0.accessibilityIdentifier == "next-episode-fixture-play" }) {
+            host.bringSubviewToFront(existing)
+            return
+        }
+        let button = UIButton(type: .system)
+        button.accessibilityIdentifier = "next-episode-fixture-play"
+        button.setTitle("Play next", for: .normal)
+        button.setTitleColor(.black, for: .normal)
+        button.backgroundColor = .white
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addAction(UIAction { [weak button] _ in
+            button?.setTitle("Played", for: .normal)
+            UiFixtures_iosKt.uiFixturePlayNext()
+        }, for: .touchUpInside)
+        host.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+            button.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 160),
+            button.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        host.bringSubviewToFront(button)
     }
 
     override func viewWillDisappear(_ animated: Bool) {

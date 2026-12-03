@@ -6,3 +6,5 @@ actual fun activeUiFixture(): UiFixture? = null
 actual fun uiTestSkipsOnboarding(): Boolean = false
 
 internal actual fun startConnectivityFixturePoller() = Unit
+
+internal actual fun bindUiFixturePlayNext(play: (() -> Unit)?) = Unit

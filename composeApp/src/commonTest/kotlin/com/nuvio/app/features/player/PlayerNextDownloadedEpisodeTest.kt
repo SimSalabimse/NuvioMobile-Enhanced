@@ -1,6 +1,7 @@
 package com.nuvio.app.features.player
 
 import androidx.compose.ui.Modifier
+import com.nuvio.app.core.uifixture.UiFixtureCatalog
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.downloads.DownloadItem
 import com.nuvio.app.features.downloads.DownloadStatus
@@ -108,6 +109,69 @@ class PlayerNextDownloadedEpisodeTest {
         } finally {
             DownloadsRepository.clearLocalState()
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamedEpisodeDropsTheSurfaceForADownloadedNextEpisode() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "nuvio-next-ep-stream-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val episode2 = File(dir, "episode-2.mp4").apply { writeBytes(byteArrayOf(0, 0, 0, 2)) }
+            val episode2Uri = episode2.toURI().toString()
+            DownloadsRepository.replaceItems(
+                listOf(download("dl-2", "tt1:1:2", 2, episode2.name, episode2Uri)),
+            )
+            val streamUrl = "https://example.test/episode-1.mp4"
+            val runtime = playingEpisode1(streamUrl)
+            assertFalse(com.nuvio.app.features.downloads.isOnDiskPlaybackUrl(streamUrl))
+            runtime.playbackSnapshot = PlayerPlaybackSnapshot(
+                isLoading = false,
+                isPlaying = false,
+                isEnded = true,
+                durationMs = 1_200_000L,
+                positionMs = 1_200_000L,
+            )
+
+            runtime.playNextEpisode()
+
+            assertTrue(runtime.activeSourceUrl.contains("episode-2.mp4"), "played ${runtime.activeSourceUrl}")
+            assertFalse(runtime.activeSourceUrl.startsWith("http"))
+            assertEquals(2, runtime.activeEpisodeNumber)
+            assertFalse(runtime.localEpisodeHandoff)
+            assertNull(runtime.retainedLocalSurfaceKey)
+            assertTrue(runtime.shouldPlay)
+        } finally {
+            DownloadsRepository.clearLocalState()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamedFixtureEpisodePlaysTheDownloadedFile() {
+        DownloadsRepository.installFixtureItems(listOf(UiFixtureCatalog.nextEpisodeDownloadItem()))
+        try {
+            val runtime = playingEpisode1(UiFixtureCatalog.NEXT_EPISODE_STREAM_URL)
+            runtime.playerMetaVideos = UiFixtureCatalog.nextEpisodeShow().videos
+            runtime.nextEpisodeInfo = NextEpisodeInfo(
+                videoId = UiFixtureCatalog.NEXT_EPISODE_EPISODE_2,
+                season = 1,
+                episode = 2,
+                title = "Episode 2",
+                thumbnail = null,
+                overview = null,
+                released = "2020-01-02",
+                hasAired = true,
+                isWatched = false,
+                unairedMessage = null,
+            )
+            runtime.playNextEpisode()
+            assertEquals(2, runtime.activeEpisodeNumber)
+            assertFalse(runtime.localEpisodeHandoff)
+            assertTrue(runtime.activeSourceUrl.startsWith("file:"), runtime.activeSourceUrl)
+            assertTrue(runtime.shouldPlay)
+            assertNull(runtime.nextEpisodeAutoPlayJob)
+        } finally {
+            DownloadsRepository.clearLocalState()
         }
     }
 

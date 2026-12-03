@@ -138,9 +138,11 @@ jobs:
     name: ui-sim
     # The free macOS image has Xcode 26, which cannot compile this app, and
     # its rebuild was cancelled at 55 minutes. This job uses the Xcode 27
-    # runner, with 110 minutes and the Gradle and Kotlin/Native caches.
+    # runner, with 150 minutes and the Gradle and Kotlin/Native caches.
+    # The simulator build alone has taken about 106 minutes, and the smoke
+    # tests start after that. 110 cancelled them as the next-episode test began.
     runs-on: xcode-27
-    timeout-minutes: 110
+    timeout-minutes: 150
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       GRADLE_OPTS: -Dfile.encoding=UTF-8
@@ -239,6 +241,7 @@ jobs:
               -destination "id=${udid}" \
               -derivedDataPath build/ios-ui-sim \
               -only-testing:BetaSmokeUITests \
+              -only-testing:SubtitleTests/PlayerSurfaceThreadingTests/testSwapchainResizeFromVoDoesNotLayOutTheHostOffMain \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGN_IDENTITY= \

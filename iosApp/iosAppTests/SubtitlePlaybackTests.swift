@@ -34,8 +34,8 @@ final class SubtitlePlaybackTests: XCTestCase {
             parentMetaId: "subtitle-test", parentMetaType: "movie", torrentInfoHash: nil, torrentFileIdx: nil,
             torrentFilename: nil, torrentTrackers: [], initialPositionMs: 0, initialProgressFraction: nil,
             contentLanguage: "en", subtitleExtras: nil, sourceFilename: nil, stream: nil,
-            submitMode: false, privateSession: false,
-            sourceFromLinkCache: false, sourceAutoSelected: false
+            sourceFromLinkCache: false, sourceAutoSelected: false,
+            submitMode: false, privateSession: false
         )
         let launchId = PlayerLaunchStore.shared.put(launch: launch)
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first)
@@ -117,7 +117,9 @@ final class SubtitlePlaybackTests: XCTestCase {
                 shadowEnabled: true,
                 shadowOpacity: 80,
                 shadowSize: 3,
-                outlineBlur: 0
+                outlineBlur: 0,
+                customizeAss: false,
+                backgroundPerLine: true
             )
         )
     }

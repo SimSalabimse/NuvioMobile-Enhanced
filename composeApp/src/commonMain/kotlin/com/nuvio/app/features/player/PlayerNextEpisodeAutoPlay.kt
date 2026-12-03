@@ -1,6 +1,8 @@
 package com.nuvio.app.features.player
 
 import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.uifixture.UiFixture
+import com.nuvio.app.core.uifixture.currentUiFixture
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.enabledAddons
@@ -34,8 +36,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun PlayerScreenRuntime.isAtNextEpisodeThreshold(): Boolean {
     if (playbackSnapshotKey != activePlaybackKey || playbackSnapshot.isLoading ||
-        !initialSeekApplied || isScrubbingTimeline || errorMessage != null ||
-        isShortPlaceholderDuration(playbackSnapshot.durationMs)
+        !initialSeekApplied || isScrubbingTimeline || errorMessage != null
+    ) return false
+    // Real episodes under two minutes are placeholders and do not offer the card.
+    // The debug next-episode fixture is the bundled 8-second clip. It still
+    // offers the card so a simulator can play episode 1 out and tap it.
+    if (isShortPlaceholderDuration(playbackSnapshot.durationMs) &&
+        currentUiFixture() != UiFixture.NextEpisodeDownload
     ) return false
     // Preload: trigger source fetch before the button appears
     if (playerSettingsUiState.preloadNextEpisodeSources && !nextEpisodePreloadTriggered && nextEpisodeInfo != null && !isNetworkOffline()) {

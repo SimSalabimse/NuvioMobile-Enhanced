@@ -75,6 +75,16 @@ class NextEpisodeCardTest {
     }
 
     @Test
+    fun tappingTheCardPlays() {
+        showCard()
+        card().performTouchInput {
+            down(center)
+            up()
+        }
+        compose.runOnIdle { assertEquals(1, plays) }
+    }
+
+    @Test
     fun shortSwipeReturnsToPlaceAndStillAllowsPlayback() {
         showCard()
         val bounds = card().getUnclippedBoundsInRoot()

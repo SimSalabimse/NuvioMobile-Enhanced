@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.uifixture.fixtureEnginePlaybackUrl
 import com.nuvio.app.features.downloads.noteInAppPlaybackPlaying
 import com.nuvio.app.core.ui.collectAfterPlayback
 import com.nuvio.app.core.ui.trimImageMemoryForPlayback
@@ -500,10 +501,13 @@ actual fun PlatformPlayerSurface(
                 "hwdec=${latestPlayerSettings.value.iosHardwareDecoderMode.mpvValue} toneMapping=${latestPlayerSettings.value.iosToneMappingMode.mpvValue}",
         )
         val swapStartMs = latestSourceSwapStartMs.value
+        // The next-episode fixture keeps a remote URL in the player so the
+        // downloaded episode is not a local handoff. The engine plays the clip.
+        val playbackUrl = fixtureEnginePlaybackUrl(sourceUrl)
         if (swapStartMs != null && swapStartMs > 0L && sourceAudioUrl.isNullOrBlank()) {
             InAppLogger.info("Player/iOS", "swap file in place startMs=$swapStartMs")
             bridge.loadFileAtPosition(
-                videoUrl = sourceUrl,
+                videoUrl = playbackUrl,
                 headersJson = encodePlaybackHeadersForBridge(sourceHeaders),
                 subtitlesJson = encodeExternalSubtitlesForBridge(externalSubtitles),
                 startMs = swapStartMs,
@@ -522,7 +526,7 @@ actual fun PlatformPlayerSurface(
             }
             bridge.setDemuxerLavfOptions(playbackDrm.mpvDemuxerLavfOptions())
             bridge.loadFileWithAudio(
-                videoUrl = sourceUrl,
+                videoUrl = playbackUrl,
                 audioUrl = sourceAudioUrl,
                 headersJson = encodePlaybackHeadersForBridge(sourceHeaders),
                 subtitlesJson = encodeExternalSubtitlesForBridge(externalSubtitles),
@@ -684,7 +688,7 @@ actual fun PlatformPlayerSurface(
                     } else {
                         InAppLogger.warn("Player/iOS", "local file stalled at ${at}ms, reopening")
                         bridge.loadFileAtPosition(
-                            videoUrl = url,
+                            videoUrl = fixtureEnginePlaybackUrl(url),
                             headersJson = null,
                             subtitlesJson = encodeExternalSubtitlesForBridge(latestExternalSubtitles.value),
                             startMs = at,

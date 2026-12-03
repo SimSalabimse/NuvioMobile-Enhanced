@@ -2,6 +2,7 @@ package com.nuvio.app.core.uifixture
 
 import com.nuvio.app.core.automation.AUTOMATION_CLIP_BYTES
 import com.nuvio.app.core.automation.writeAutomationBytes
+import com.nuvio.app.core.automation.writeAutomationDownloadFile
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.details.MetaDetails
@@ -23,8 +24,11 @@ import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.HomeRepository
 import com.nuvio.app.features.home.HomeUiState
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.player.PlayerLaunch
+import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.navigation.PlayerRoute
 import kotlin.time.Clock
 
 internal object UiFixtureCatalog {
@@ -43,6 +47,10 @@ internal object UiFixtureCatalog {
     /** Synthetic show id for the details season sheet. Not a public catalogue id. */
     const val DETAILS_SHOW_IMDB = "tt9000003"
     const val MOVIE_FIXTURE_IMDB = "tt9000002"
+    const val NEXT_EPISODE_SHOW_ID = "fixture-series-next"
+    const val NEXT_EPISODE_STREAM_URL = "https://fixture.nuvio.test/next-episode/1.mp4"
+    const val NEXT_EPISODE_EPISODE_1 = "fixture-next-e1"
+    const val NEXT_EPISODE_EPISODE_2 = "fixture-next-e2"
     const val LONG_TITLE =
         "The Extraordinary and Completely Unabridged Account of a Very Long Evening on the Northern Coastal Railway"
 
@@ -109,6 +117,7 @@ internal object UiFixtureCatalog {
                     }
                 }
                 UiFixture.DownloadsSeason -> downloadsSeason(now)
+                UiFixture.NextEpisodeDownload -> listOf(nextEpisodeDownloadItem())
                 else -> emptyList()
             },
         )
@@ -166,9 +175,14 @@ internal object UiFixtureCatalog {
                     pending = marks.pending,
                 )
             }
+            UiFixture.NextEpisodeDownload -> MetaDetailsRepository.installFixture(nextEpisodeShow())
             else -> Unit
         }
-        UiFixtureSession.pendingRoute = fixture.launchRoute()
+        UiFixtureSession.pendingRoute = if (fixture == UiFixture.NextEpisodeDownload) {
+            nextEpisodePlayerRoute()
+        } else {
+            fixture.launchRoute()
+        }
         startConnectivityFixturePoller()
     }
 
@@ -349,6 +363,77 @@ internal object UiFixtureCatalog {
 
     /** Writes the bundled 8-second clip once and returns its file URL. */
     internal fun layoutClipFileUrl(): String = writeAutomationBytes(LAYOUT_CLIP_FILE, AUTOMATION_CLIP_BYTES)
+
+    /**
+     * Episode 2 of [nextEpisodeShow], with the bundled clip on disk.
+     * Episode 1 is not a download. Its player URL stays [NEXT_EPISODE_STREAM_URL].
+     */
+    internal fun nextEpisodeDownloadItem(): DownloadItem {
+        // A completed download lives in the downloads folder. The tmp clip is
+        // only the stand-in the engine plays under the remote episode-1 URL.
+        val fileUrl = writeAutomationDownloadFile(LAYOUT_CLIP_FILE, AUTOMATION_CLIP_BYTES)
+            ?: layoutClipFileUrl()
+        return download(
+            now = 0L,
+            id = "fixture-dl-next-2",
+            title = "Next Episode",
+            type = SERIES_TYPE,
+            parentId = NEXT_EPISODE_SHOW_ID,
+            season = 1,
+            episode = 2,
+            episodeTitle = "Episode 2",
+            status = DownloadStatus.Completed,
+            downloaded = AUTOMATION_CLIP_BYTES.size.toLong(),
+            total = AUTOMATION_CLIP_BYTES.size.toLong(),
+            slot = 90,
+        ).withLayoutClip(videoId = NEXT_EPISODE_EPISODE_2, fileUrl = fileUrl)
+    }
+
+    internal fun nextEpisodeShow(): MetaDetails = MetaDetails(
+        id = NEXT_EPISODE_SHOW_ID,
+        type = SERIES_TYPE,
+        name = "Next Episode",
+        releaseInfo = "2020",
+        videos = listOf(
+            MetaVideo(
+                id = NEXT_EPISODE_EPISODE_1,
+                title = "Episode 1",
+                season = 1,
+                episode = 1,
+                released = "2020-01-01",
+                available = true,
+            ),
+            MetaVideo(
+                id = NEXT_EPISODE_EPISODE_2,
+                title = "Episode 2",
+                season = 1,
+                episode = 2,
+                released = "2020-01-02",
+                available = true,
+            ),
+        ),
+    )
+
+    /** Opens episode 1 on the remote URL. Install has already stored episode 2's file. */
+    internal fun nextEpisodePlayerRoute(): PlayerRoute {
+        val launchId = PlayerLaunchStore.put(
+            PlayerLaunch(
+                profileId = 1,
+                title = "Next Episode",
+                sourceUrl = NEXT_EPISODE_STREAM_URL,
+                seasonNumber = 1,
+                episodeNumber = 1,
+                episodeTitle = "Episode 1",
+                streamTitle = "Episode 1",
+                providerName = "Fixture",
+                contentType = SERIES_TYPE,
+                videoId = NEXT_EPISODE_EPISODE_1,
+                parentMetaId = NEXT_EPISODE_SHOW_ID,
+                parentMetaType = SERIES_TYPE,
+            ),
+        )
+        return PlayerRoute(launchId = launchId, title = "Next Episode")
+    }
 
     /**
      * Episode 1 of the downloads show, with the clip as its local file.

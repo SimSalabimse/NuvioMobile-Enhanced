@@ -47,6 +47,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import com.nuvio.app.core.uifixture.NEXT_EPISODE_CARD_TAG
+import com.nuvio.app.core.uifixture.NEXT_EPISODE_PLAY_TAG
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -147,9 +150,10 @@ fun NextEpisodeCard(
                         },
                     )
                 }
-                .semantics {
+                .semantics(mergeDescendants = true) {
                     if (visible) dismiss { currentOnDismiss(); true }
                 }
+                .testTag(NEXT_EPISODE_CARD_TAG)
                 .clickable(enabled = visible) { if (isPlayable) onPlayNext() }
                 .padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -250,6 +254,9 @@ fun NextEpisodeCard(
                 modifier = Modifier
                     .padding(start = 4.dp)
                     .clip(CircleShape)
+                    .semantics(mergeDescendants = true) {}
+                    .testTag(NEXT_EPISODE_PLAY_TAG)
+                    .clickable(enabled = visible && isPlayable) { onPlayNext() }
                     .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
