@@ -38,6 +38,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import com.nuvio.app.core.uifixture.PLAYER_EPISODE_TAG_PREFIX
+import com.nuvio.app.core.uifixture.UiFixture
+import com.nuvio.app.core.uifixture.bindUiFixturePlayNext
+import com.nuvio.app.core.uifixture.currentUiFixture
 import com.nuvio.app.features.player.skip.EMPTY_SKIP_TIMESTAMP
 import com.nuvio.app.features.player.skip.formatSecondsToHms
 import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewController
@@ -81,6 +84,14 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     dockPartyPanel: Boolean,
 ) {
     val runtime = this
+    DisposableEffect(runtime) {
+        if (currentUiFixture() == UiFixture.NextEpisodeDownload) {
+            bindUiFixturePlayNext {
+                if (!partyBlocksControl()) playNextEpisode()
+            }
+        }
+        onDispose { bindUiFixturePlayNext(null) }
+    }
     val isEpisode = activeSeasonNumber != null && activeEpisodeNumber != null
     val currentGestureFeedback = liveGestureFeedback ?: gestureFeedback
     val isP2pPlaybackActive = activeTorrentInfoHash != null

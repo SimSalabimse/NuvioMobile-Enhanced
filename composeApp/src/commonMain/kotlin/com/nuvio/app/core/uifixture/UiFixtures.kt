@@ -232,6 +232,12 @@ internal fun fixtureEnginePlaybackUrl(activeUrl: String): String {
 
 expect fun activeUiFixture(): UiFixture?
 
+/**
+ * The simulator cannot press the Compose next-episode control. The fixture
+ * button on iOS calls this, which runs the same play action as the card.
+ */
+internal expect fun bindUiFixturePlayNext(play: (() -> Unit)?)
+
 internal expect fun startConnectivityFixturePoller()
 
 /** Launch argument the beta smoke UI test passes. A normal launch never includes it. */

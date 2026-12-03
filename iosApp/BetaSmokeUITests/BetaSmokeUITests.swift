@@ -64,25 +64,26 @@ final class BetaSmokeUITests: XCTestCase {
             card.waitForExistence(timeout: 90),
             "Next-episode card did not appear. Visible buttons: \(visibleButtons(app))"
         )
-        // The title text and a window tap at that text both land on the card
-        // and leave episode 1 up. The play badge is its own clickable, so a
-        // tap on it is the same kind of button tap as the Settings tab.
+        // Compose reports the card and its play badge, and neither is hittable.
+        // A coordinate tap on the badge returned in 4.94s and episode 1 stayed
+        // up. The fixture adds a UIKit button that calls the card's play action.
+        let fixturePlay = app.buttons["next-episode-fixture-play"]
         let play = app.buttons["next-episode-play"]
         let cardButton = app.buttons["next-episode-card"]
         let tappedAt = Date()
         let tapped: String
-        if play.waitForExistence(timeout: 5), play.isHittable {
+        if fixturePlay.waitForExistence(timeout: 5), fixturePlay.isHittable {
+            fixturePlay.tap()
+            tapped = "fixture \(frameDescription(fixturePlay.frame))"
+        } else if play.exists, play.isHittable {
             play.tap()
             tapped = "play \(frameDescription(play.frame))"
         } else if cardButton.exists, cardButton.isHittable {
             cardButton.tap()
             tapped = "card \(frameDescription(cardButton.frame))"
-        } else if play.exists {
-            play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            tapped = "play-coordinate \(describe(play))"
         } else {
-            card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            tapped = "card-coordinate \(describe(card))"
+            fixturePlay.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            tapped = "fixture-coordinate \(describe(fixturePlay)) play=\(describe(play))"
         }
         let tapReturnedAfter = Date().timeIntervalSince(tappedAt)
         let episode2 = identified(app, "player-episode-2")

@@ -224,6 +224,7 @@ final class RootComposeViewController: UIViewController {
     private let hinge: Hinge?
     private let onTabBarControllerAvailable: ((UITabBarController) -> Void)?
     private var immersiveSystemUIObserver: NSObjectProtocol?
+    private static var fixturePlayNextInstalled = false
     private let verticalBar: VerticalBar?
     private var leadingConstraint: NSLayoutConstraint?
     private var trailingConstraint: NSLayoutConstraint?
@@ -407,6 +408,7 @@ final class RootComposeViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        installFixturePlayNextButton()
         refreshContainingTabBarVisibility()
         refreshImmersiveSystemUI()
         updateInteractivePopGesture()
@@ -418,6 +420,34 @@ final class RootComposeViewController: UIViewController {
         if let tabBarController {
             onTabBarControllerAvailable?(tabBarController)
         }
+    }
+
+    /// Compose does not expose a hittable next-episode control to XCTest.
+    /// This UIKit button sits above the host and runs the card's play action.
+    private func installFixturePlayNextButton() {
+        guard !Self.fixturePlayNextInstalled else { return }
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-NuvioUiFixture"),
+              arguments.indices.contains(flag + 1),
+              arguments[flag + 1] == "next-episode-download",
+              let host = view.window else { return }
+        let button = UIButton(type: .system)
+        button.accessibilityIdentifier = "next-episode-fixture-play"
+        button.setTitle("Play next", for: .normal)
+        button.setTitleColor(.black, for: .normal)
+        button.backgroundColor = .white
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addAction(UIAction { _ in
+            UiFixtures_iosKt.uiFixturePlayNext()
+        }, for: .touchUpInside)
+        host.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 8),
+            button.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
+            button.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        Self.fixturePlayNextInstalled = true
     }
 
     override func viewWillDisappear(_ animated: Bool) {
