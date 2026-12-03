@@ -424,6 +424,8 @@ final class MPVPlayerViewController: UIViewController {
     private(set) var isFileLoaded = false
     private var pendingLoadRetryWorkItem: DispatchWorkItem?
     var mpv: OpaquePointer?
+    /// Passed to `mpv_set_wakeup_callback`. Owned by `MPVWakeupBox` until the core is destroyed.
+    private var wakeupContext: UnsafeMutableRawPointer?
     private var cachedNowPlayingMetadata: CachedNowPlayingMetadata?
     private lazy var nowPlayingController = PlayerNowPlayingController(owner: self)
     private lazy var audioSessionController: PlayerAudioSessionController = {
@@ -617,6 +619,23 @@ final class MPVPlayerViewController: UIViewController {
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+    }
+
+    deinit {
+        #if DEBUG
+        Self.notePlayerDeinit()
+        if mpv != nil {
+            Self.noteDeinitWithLiveMpv()
+            let text = "NUVIO_MPV player view controller deallocated with a live mpv core\n"
+            NSLog("%@", text as NSString)
+            InAppLogBridge.shared.error(
+                tag: "MPV/iOS",
+                message: "Player view controller deallocated with a live mpv core"
+            )
+        }
+        #endif
+        // A leftover core is not destroyed here. deinit can run off the main
+        // thread, and disarm reads the view.
     }
 
     override var canBecomeFirstResponder: Bool {
@@ -985,6 +1004,9 @@ final class MPVPlayerViewController: UIViewController {
             InAppLogBridge.shared.error(tag: "MPV/iOS", message: "Failed to create mpv instance")
             return
         }
+        #if DEBUG
+        Self.noteMpvCoreCreated()
+        #endif
 
         InAppLogBridge.shared.info(tag: "MPV/iOS", message: "Initializing mpv vo=gpu-next gpu-api=vulkan gpu-context=moltenvk hwdec=videotoolbox")
         checkError(mpv_request_log_messages(mpv, "warn"))
@@ -1051,10 +1073,72 @@ final class MPVPlayerViewController: UIViewController {
         mpv_observe_property(mpv, 0, "sub-text", MPV_FORMAT_STRING)
         mpv_observe_property(mpv, 0, "video-params/colormatrix", MPV_FORMAT_STRING)
 
+        let generation = mpvGeneration
+        let box = MPVWakeupBox(controller: self, generation: generation)
+        let pointer = Unmanaged.passRetained(box).toOpaque()
+        wakeupContext = pointer
+        MPVWakeupBox.store(pointer, box)
         mpv_set_wakeup_callback(mpv, { ctx in
-            let vc = unsafeBitCast(ctx, to: MPVPlayerViewController.self)
-            vc.readEvents()
-        }, UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()))
+            MPVWakeupBox.deliver(ctx)
+        }, pointer)
+        #if DEBUG
+        Self.noteWakeupArmed()
+        Self.lastWakeupContextForTests = pointer
+        #endif
+    }
+
+    /// Wakeup context for one mpv handle.
+    ///
+    /// FFmpeg's `av_log` callback is process-wide and stays on the first mpv
+    /// instance. The old callback unretained this controller, so a log from
+    /// the next player called into a freed one. The box keeps a weak
+    /// controller and the generation from setup. `live` is the only set of
+    /// pointers `deliver` may dereference: disarm removes the pointer before
+    /// the controller can go away, and the allocation itself is released
+    /// after `mpv_terminate_destroy`. An in-flight call retains the box under
+    /// the lock, so that release cannot free it early. The C callback cannot
+    /// hop to an actor; the lock is the same pattern as `mpvLifecycleLock`.
+    private final class MPVWakeupBox {
+        weak var controller: MPVPlayerViewController?
+        let generation: UInt64
+
+        init(controller: MPVPlayerViewController, generation: UInt64) {
+            self.controller = controller
+            self.generation = generation
+        }
+
+        private static let lock = NSLock()
+        private static var live: [UnsafeMutableRawPointer: MPVWakeupBox] = [:]
+
+        static func store(_ pointer: UnsafeMutableRawPointer, _ box: MPVWakeupBox) {
+            lock.lock()
+            live[pointer] = box
+            lock.unlock()
+        }
+
+        static func deliver(_ ctx: UnsafeMutableRawPointer?) {
+            guard let ctx else { return }
+            lock.lock()
+            let box = live[ctx]
+            lock.unlock()
+            guard let box, let controller = box.controller,
+                  controller.mpvGeneration == box.generation else { return }
+            #if DEBUG
+            MPVPlayerViewController.noteWakeupDelivered()
+            #endif
+            controller.readEvents()
+        }
+
+        static func retire(_ pointer: UnsafeMutableRawPointer) {
+            lock.lock()
+            live.removeValue(forKey: pointer)
+            lock.unlock()
+        }
+
+        static func release(_ pointer: UnsafeMutableRawPointer) {
+            retire(pointer)
+            Unmanaged<MPVWakeupBox>.fromOpaque(pointer).release()
+        }
     }
 
     /// Network streams. Local files override this in applyDemuxerCache.
@@ -1802,43 +1886,75 @@ final class MPVPlayerViewController: UIViewController {
         )
     }
 
-    private func teardownMpvCore(completion: (() -> Void)? = nil) {
-        let finish: () -> Void = {
-            let done = {
-                #if DEBUG
-                Self.markPlayerTeardownFinished()
-                #endif
-                completion?()
-            }
-            if Thread.isMainThread {
-                done()
-            } else {
-                DispatchQueue.main.async { done() }
-            }
-        }
-        guard let ctx = mpv else {
-            finish()
-            return
-        }
-        // `stop` has to finish while `nextDrawable` still returns a real
-        // drawable. Sealing first makes that call return nil. MoltenVK
-        // retries the nil and never gets back to mpv, so `stop` waits on
-        // `vo` and the destroy block queued behind it never runs. Main does
-        // not wait: `stop` can itself wait on a present that needs main.
-        #if DEBUG
-        Self.notePlayerTeardownStarted()
-        #endif
+    private struct DisarmedMpvCore {
+        let ctx: OpaquePointer
+        let queue: DispatchQueue
+        let eventQueue: DispatchQueue
+        let metalLayer: MetalLayer
+        /// `passRetained` from disarm. Released on the main queue after the
+        /// core is destroyed. A strong `UIView` here would be the last retain
+        /// inside blocks that end on `mpvQueue` or the audio queue.
+        let hostView: Unmanaged<UIView>
+        let wakeup: UnsafeMutableRawPointer?
+    }
+
+    /// Clears the wakeup on the caller, which is the main thread, and hands
+    /// back everything `mpv_terminate_destroy` needs. Safe to call when no
+    /// core is running.
+    private func disarmMpvForTeardown() -> DisarmedMpvCore? {
+        PlayerSurfaceThreading.assertMainThread()
+        guard let ctx = mpv else { return nil }
+        let wakeup = wakeupContext
+        let hostView = Unmanaged.passRetained(view)
+        let queue = mpvQueue
+        let events = eventQueue
+        let layer = metalLayer
         mpv = nil
+        wakeupContext = nil
         bumpMpvGeneration()
         mpv_set_wakeup_callback(ctx, nil, nil)
+        if let wakeup {
+            MPVWakeupBox.retire(wakeup)
+            #if DEBUG
+            Self.noteWakeupDisarmed()
+            #endif
+        }
         pendingLoadRetryWorkItem?.cancel()
         pendingLoadRetryWorkItem = nil
         pendingLoadRequest = nil
+        return DisarmedMpvCore(
+            ctx: ctx,
+            queue: queue,
+            eventQueue: events,
+            metalLayer: layer,
+            hostView: hostView,
+            wakeup: wakeup
+        )
+    }
 
-        let queue = mpvQueue
-        Self.logTeardown("stop-queued")
-        queue.async { [weak self, eventQueue, metalLayer] in
-            Self.logTeardown("stop-begin")
+    /// `stop`, then seal the layer, then `mpv_terminate_destroy`. The block
+    /// retains `ctx`, `queue`, `eventQueue`, and `metalLayer`. It does not
+    /// retain the controller or the host view. The view's retain from disarm
+    /// is released on main after terminate, including when `owner` is gone.
+    /// Sealing stays after `stop`. Sealing first makes `nextDrawable` return
+    /// nil, MoltenVK retries that nil, and `stop` never gets back to mpv.
+    private static func destroyDisarmedMpvCore(
+        _ core: DisarmedMpvCore,
+        owner: MPVPlayerViewController?,
+        completion: @escaping () -> Void
+    ) {
+        #if DEBUG
+        notePlayerTeardownStarted()
+        #endif
+        let ctx = core.ctx
+        let queue = core.queue
+        let eventQueue = core.eventQueue
+        let metalLayer = core.metalLayer
+        let wakeup = core.wakeup
+        let releaseHostView = { core.hostView.release() }
+        logTeardown("stop-queued")
+        queue.async { [weak owner] in
+            logTeardown("stop-begin")
             let argv: [String?] = ["stop", nil]
             var cargs = argv.map { $0.flatMap { UnsafePointer<CChar>(strdup($0)) } }
             defer {
@@ -1848,32 +1964,65 @@ final class MPVPlayerViewController: UIViewController {
             }
             mpv_command(ctx, &cargs)
             mpv_set_property_string(ctx, "vid", "no")
-            Self.logTeardown("stop-end")
-            let destroyCore = {
-                queue.async {
-                    Self.logTeardown("event-sync-begin")
+            logTeardown("stop-end")
+            let destroyCore = { [weak owner] in
+                queue.async { [weak owner] in
+                    logTeardown("event-sync-begin")
                     eventQueue.sync {}
-                    Self.logTeardown("event-sync-end")
+                    logTeardown("event-sync-end")
                     // Joins the vo thread. The layer is already off the UIView.
                     // A late present still runs, inside a disabled transaction.
-                    Self.logTeardown("terminate-begin")
+                    logTeardown("terminate-begin")
                     mpv_terminate_destroy(ctx)
-                    Self.logTeardown("terminate-end")
-                    withExtendedLifetime(metalLayer) {}
-                    eventQueue.async { self?.sawDeviceLossInLog = false }
-                    finish()
+                    logTeardown("terminate-end")
+                    if let wakeup {
+                        MPVWakeupBox.release(wakeup)
+                    }
+                    #if DEBUG
+                    noteMpvCoreDestroyed()
+                    #endif
+                    eventQueue.async { [weak owner] in
+                        owner?.sawDeviceLossInLog = false
+                    }
+                    DispatchQueue.main.async {
+                        releaseHostView()
+                        withExtendedLifetime(metalLayer) {}
+                        completion()
+                    }
                 }
+            }
+            let detach = { [weak owner] in
+                if let owner {
+                    owner.detachMetalLayerBeforeTeardown()
+                } else {
+                    detachMetalLayerBeforeTeardown(metalLayer)
+                }
+                destroyCore()
             }
             if Thread.isMainThread {
-                self?.detachMetalLayerBeforeTeardown()
-                destroyCore()
+                detach()
             } else {
-                DispatchQueue.main.async {
-                    self?.detachMetalLayerBeforeTeardown()
-                    destroyCore()
-                }
+                DispatchQueue.main.async(execute: detach)
             }
         }
+    }
+
+    private func teardownMpvCore(completion: (() -> Void)? = nil) {
+        let finish: () -> Void = {
+            #if DEBUG
+            Self.markPlayerTeardownFinished()
+            #endif
+            completion?()
+        }
+        guard let disarmed = disarmMpvForTeardown() else {
+            if Thread.isMainThread {
+                finish()
+            } else {
+                DispatchQueue.main.async(execute: finish)
+            }
+            return
+        }
+        Self.destroyDisarmedMpvCore(disarmed, owner: self, completion: finish)
     }
 
     private static let teardownLogLock = NSLock()
@@ -1948,6 +2097,98 @@ final class MPVPlayerViewController: UIViewController {
     #endif
 
     #if DEBUG
+    private static let mpvLifetimeLock = NSLock()
+    private static var liveMpvCoreCountStorage = 0
+    private static var destroyedMpvCoreCountStorage = 0
+    private static var armedWakeupCountStorage = 0
+    private static var wakeupDeliveryCountStorage = 0
+    private static var playerDeinitCountStorage = 0
+    private static var deinitWithLiveMpvCountStorage = 0
+    static var lastWakeupContextForTests: UnsafeMutableRawPointer?
+
+    static var liveMpvCoreCountForTests: Int {
+        mpvLifetimeLock.lock()
+        defer { mpvLifetimeLock.unlock() }
+        return liveMpvCoreCountStorage
+    }
+
+    static var destroyedMpvCoreCountForTests: Int {
+        mpvLifetimeLock.lock()
+        defer { mpvLifetimeLock.unlock() }
+        return destroyedMpvCoreCountStorage
+    }
+
+    static var armedWakeupCountForTests: Int {
+        mpvLifetimeLock.lock()
+        defer { mpvLifetimeLock.unlock() }
+        return armedWakeupCountStorage
+    }
+
+    static var wakeupDeliveryCountForTests: Int {
+        mpvLifetimeLock.lock()
+        defer { mpvLifetimeLock.unlock() }
+        return wakeupDeliveryCountStorage
+    }
+
+    static var playerDeinitCountForTests: Int {
+        mpvLifetimeLock.lock()
+        defer { mpvLifetimeLock.unlock() }
+        return playerDeinitCountStorage
+    }
+
+    static var deinitWithLiveMpvCountForTests: Int {
+        mpvLifetimeLock.lock()
+        defer { mpvLifetimeLock.unlock() }
+        return deinitWithLiveMpvCountStorage
+    }
+
+    static func invokeWakeupForTests(_ ctx: UnsafeMutableRawPointer?) {
+        MPVWakeupBox.deliver(ctx)
+    }
+
+    fileprivate static func noteMpvCoreCreated() {
+        mpvLifetimeLock.lock()
+        liveMpvCoreCountStorage += 1
+        mpvLifetimeLock.unlock()
+    }
+
+    fileprivate static func noteMpvCoreDestroyed() {
+        mpvLifetimeLock.lock()
+        liveMpvCoreCountStorage -= 1
+        destroyedMpvCoreCountStorage += 1
+        mpvLifetimeLock.unlock()
+    }
+
+    fileprivate static func noteWakeupArmed() {
+        mpvLifetimeLock.lock()
+        armedWakeupCountStorage += 1
+        mpvLifetimeLock.unlock()
+    }
+
+    fileprivate static func noteWakeupDisarmed() {
+        mpvLifetimeLock.lock()
+        armedWakeupCountStorage -= 1
+        mpvLifetimeLock.unlock()
+    }
+
+    fileprivate static func noteWakeupDelivered() {
+        mpvLifetimeLock.lock()
+        wakeupDeliveryCountStorage += 1
+        mpvLifetimeLock.unlock()
+    }
+
+    fileprivate static func notePlayerDeinit() {
+        mpvLifetimeLock.lock()
+        playerDeinitCountStorage += 1
+        mpvLifetimeLock.unlock()
+    }
+
+    fileprivate static func noteDeinitWithLiveMpv() {
+        mpvLifetimeLock.lock()
+        deinitWithLiveMpvCountStorage += 1
+        mpvLifetimeLock.unlock()
+    }
+
     private static var playerTeardownFinishCount = 0
     private static var playerTeardownStartedAt: TimeInterval = 0
 
@@ -2002,6 +2243,10 @@ final class MPVPlayerViewController: UIViewController {
     #endif
 
     private func detachMetalLayerBeforeTeardown() {
+        Self.detachMetalLayerBeforeTeardown(metalLayer)
+    }
+
+    private static func detachMetalLayerBeforeTeardown(_ metalLayer: MetalLayer) {
         PlayerSurfaceThreading.assertMainThread()
         // Seal before the layer leaves the view. An in-flight `nextDrawable`
         // still flushes when it returns. The next one does not call through
@@ -2021,7 +2266,7 @@ final class MPVPlayerViewController: UIViewController {
         // that is inside a commit, including `vo` in `present`, so the main
         // thread blocks and the join never runs. This commit is the main
         // thread's. `vo` flushes its own transaction before it returns.
-        Self.logTeardown("layer-detached")
+        logTeardown("layer-detached")
     }
 
     private func reattachMetalLayerIfNeeded() {
@@ -2837,11 +3082,9 @@ final class MPVPlayerViewController: UIViewController {
 
     func destroyPlayer(completion: (() -> Void)? = nil) {
         if !Thread.isMainThread {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else {
-                    completion?()
-                    return
-                }
+            // Keep the controller until this runs. A weak hop would let
+            // `destroy()` free it first, and the wakeup would stay armed.
+            DispatchQueue.main.async { [self] in
                 self.destroyPlayer(completion: completion)
             }
             return
@@ -2884,8 +3127,18 @@ final class MPVPlayerViewController: UIViewController {
         isRecoveringFromDeviceLoss = false
         releaseGpuProbeResources()
         flushPendingCoalescedLog()
+        // `destroy()` drops this controller as soon as we return. The audio
+        // hop below is the only thing that used to reach `teardownMpvCore`,
+        // and it captured `self` weakly, so a freed controller left the core
+        // and its wakeup armed. Disarm on this turn. The deferred block keeps
+        // the handle, both queues, and the layer, and still calls
+        // `mpv_terminate_destroy` when the controller is already gone.
+        let disarmed = disarmMpvForTeardown()
         let finishTeardown: () -> Void = { [weak self] in
-            self?.teardownMpvCore { [weak self] in
+            let done: () -> Void = {
+                #if DEBUG
+                Self.markPlayerTeardownFinished()
+                #endif
                 guard let self else {
                     completion?()
                     return
@@ -2897,6 +3150,11 @@ final class MPVPlayerViewController: UIViewController {
                 completion?()
                 waiters.forEach { $0() }
             }
+            guard let disarmed else {
+                done()
+                return
+            }
+            Self.destroyDisarmedMpvCore(disarmed, owner: self, completion: done)
         }
         // `setActive(false)` talks to mediaserverd and can block the caller.
         // The main thread has to stay free: the teardown completion, and the
