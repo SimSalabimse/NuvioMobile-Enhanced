@@ -193,4 +193,109 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
         }
         wait(for: [done], timeout: 2)
     }
+
+    /// `destroy()` drops the view controller before the audio-session hop
+    /// returns to main. The core still has to be destroyed, and the wakeup
+    /// context from that core has to be a no-op — including after the box
+    /// that backed it has been released.
+    func testDestroyDropsTheControllerBeforeTheCoreIsDestroyed() {
+        let done = expectation(description: "core destroyed")
+        DispatchQueue.main.async {
+            let liveBefore = MPVPlayerViewController.liveMpvCoreCountForTests
+            let destroyedBefore = MPVPlayerViewController.destroyedMpvCoreCountForTests
+            let armedBefore = MPVPlayerViewController.armedWakeupCountForTests
+            let deinitBefore = MPVPlayerViewController.playerDeinitCountForTests
+            let liveDeinitBefore = MPVPlayerViewController.deinitWithLiveMpvCountForTests
+
+            var bridge: MPVPlayerBridgeImpl? = MPVPlayerBridgeImpl()
+            var host: UIViewController? = bridge?.createPlayerViewController()
+            host?.loadViewIfNeeded()
+
+            XCTAssertEqual(MPVPlayerViewController.liveMpvCoreCountForTests, liveBefore + 1)
+            XCTAssertEqual(MPVPlayerViewController.armedWakeupCountForTests, armedBefore + 1)
+            let wakeup = MPVPlayerViewController.lastWakeupContextForTests
+            XCTAssertNotNil(wakeup)
+
+            bridge?.destroy()
+            bridge = nil
+            host = nil
+
+            XCTAssertEqual(MPVPlayerViewController.playerDeinitCountForTests, deinitBefore + 1)
+            XCTAssertEqual(MPVPlayerViewController.deinitWithLiveMpvCountForTests, liveDeinitBefore)
+            XCTAssertEqual(MPVPlayerViewController.armedWakeupCountForTests, armedBefore)
+            XCTAssertGreaterThanOrEqual(MPVPlayerViewController.liveMpvCoreCountForTests, liveBefore)
+
+            let retired = MPVPlayerViewController.wakeupDeliveryCountForTests
+            MPVPlayerViewController.invokeWakeupForTests(wakeup)
+            XCTAssertEqual(MPVPlayerViewController.wakeupDeliveryCountForTests, retired)
+
+            let deadline = Date().addingTimeInterval(15)
+            func poll() {
+                let destroyed = MPVPlayerViewController.destroyedMpvCoreCountForTests
+                let live = MPVPlayerViewController.liveMpvCoreCountForTests
+                if destroyed >= destroyedBefore + 1 && live == liveBefore {
+                    let afterRelease = MPVPlayerViewController.wakeupDeliveryCountForTests
+                    MPVPlayerViewController.invokeWakeupForTests(wakeup)
+                    XCTAssertEqual(MPVPlayerViewController.wakeupDeliveryCountForTests, afterRelease)
+                    XCTAssertEqual(MPVPlayerViewController.deinitWithLiveMpvCountForTests, liveDeinitBefore)
+                    done.fulfill()
+                    return
+                }
+                if Date() >= deadline {
+                    XCTFail("mpv core was not destroyed (live=\(live) destroyed=\(destroyed))")
+                    done.fulfill()
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: poll)
+            }
+            poll()
+        }
+        wait(for: [done], timeout: 20)
+    }
+
+    func testCreateDestroyLoopLeavesNoMpvCore() {
+        let done = expectation(description: "no leaked core")
+        DispatchQueue.main.async {
+            let liveBefore = MPVPlayerViewController.liveMpvCoreCountForTests
+            let destroyedBefore = MPVPlayerViewController.destroyedMpvCoreCountForTests
+            let rounds = 3
+            func round(_ index: Int) {
+                if index == rounds {
+                    XCTAssertEqual(MPVPlayerViewController.liveMpvCoreCountForTests, liveBefore)
+                    XCTAssertEqual(
+                        MPVPlayerViewController.destroyedMpvCoreCountForTests,
+                        destroyedBefore + rounds
+                    )
+                    done.fulfill()
+                    return
+                }
+                let bridge = MPVPlayerBridgeImpl()
+                let host = bridge.createPlayerViewController()
+                host.loadViewIfNeeded()
+                XCTAssertEqual(MPVPlayerViewController.liveMpvCoreCountForTests, liveBefore + 1)
+                bridge.destroy()
+                let target = destroyedBefore + index + 1
+                let deadline = Date().addingTimeInterval(15)
+                func poll() {
+                    if MPVPlayerViewController.destroyedMpvCoreCountForTests >= target &&
+                        MPVPlayerViewController.liveMpvCoreCountForTests == liveBefore {
+                        round(index + 1)
+                        return
+                    }
+                    if Date() >= deadline {
+                        XCTFail(
+                            "mpv core leaked on round \(index) " +
+                            "(live=\(MPVPlayerViewController.liveMpvCoreCountForTests))"
+                        )
+                        done.fulfill()
+                        return
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: poll)
+                }
+                poll()
+            }
+            round(0)
+        }
+        wait(for: [done], timeout: 60)
+    }
 }
