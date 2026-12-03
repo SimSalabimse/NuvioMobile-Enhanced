@@ -634,6 +634,8 @@ final class MPVPlayerViewController: UIViewController {
             )
         }
         #endif
+        // A leftover core is not destroyed here. deinit can run off the main
+        // thread, and disarm reads the view.
     }
 
     override var canBecomeFirstResponder: Bool {
@@ -1889,10 +1891,10 @@ final class MPVPlayerViewController: UIViewController {
         let queue: DispatchQueue
         let eventQueue: DispatchQueue
         let metalLayer: MetalLayer
-        /// The controller is not retained. This view keeps the layer able to
-        /// vend a drawable until `stop` returns, including after `destroy()`
-        /// has released the controller.
-        let hostView: UIView
+        /// `passRetained` from disarm. Released on the main queue after the
+        /// core is destroyed. A strong `UIView` here would be the last retain
+        /// inside blocks that end on `mpvQueue` or the audio queue.
+        let hostView: Unmanaged<UIView>
         let wakeup: UnsafeMutableRawPointer?
     }
 
@@ -1903,7 +1905,7 @@ final class MPVPlayerViewController: UIViewController {
         PlayerSurfaceThreading.assertMainThread()
         guard let ctx = mpv else { return nil }
         let wakeup = wakeupContext
-        let hostView = view
+        let hostView = Unmanaged.passRetained(view)
         let queue = mpvQueue
         let events = eventQueue
         let layer = metalLayer
@@ -1931,11 +1933,11 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     /// `stop`, then seal the layer, then `mpv_terminate_destroy`. The block
-    /// retains `ctx`, `queue`, `eventQueue`, `metalLayer`, and the host view.
-    /// It does not retain the controller: `destroy()` may already have
-    /// released it. Sealing stays after `stop`. Sealing first makes
-    /// `nextDrawable` return nil, MoltenVK retries that nil, and `stop`
-    /// never gets back to mpv.
+    /// retains `ctx`, `queue`, `eventQueue`, and `metalLayer`. It does not
+    /// retain the controller or the host view. The view's retain from disarm
+    /// is released on main after terminate, including when `owner` is gone.
+    /// Sealing stays after `stop`. Sealing first makes `nextDrawable` return
+    /// nil, MoltenVK retries that nil, and `stop` never gets back to mpv.
     private static func destroyDisarmedMpvCore(
         _ core: DisarmedMpvCore,
         owner: MPVPlayerViewController?,
@@ -1948,8 +1950,8 @@ final class MPVPlayerViewController: UIViewController {
         let queue = core.queue
         let eventQueue = core.eventQueue
         let metalLayer = core.metalLayer
-        let hostView = core.hostView
         let wakeup = core.wakeup
+        let releaseHostView = { core.hostView.release() }
         logTeardown("stop-queued")
         queue.async { [weak owner] in
             logTeardown("stop-begin")
@@ -1983,7 +1985,7 @@ final class MPVPlayerViewController: UIViewController {
                         owner?.sawDeviceLossInLog = false
                     }
                     DispatchQueue.main.async {
-                        withExtendedLifetime(hostView) {}
+                        releaseHostView()
                         withExtendedLifetime(metalLayer) {}
                         completion()
                     }

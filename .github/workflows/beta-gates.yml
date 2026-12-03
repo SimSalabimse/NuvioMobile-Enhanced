@@ -242,6 +242,8 @@ jobs:
               -derivedDataPath build/ios-ui-sim \
               -only-testing:BetaSmokeUITests \
               -only-testing:SubtitleTests/PlayerSurfaceThreadingTests/testSwapchainResizeFromVoDoesNotLayOutTheHostOffMain \
+              -only-testing:SubtitleTests/PlayerSurfaceThreadingTests/testDestroyDropsTheControllerBeforeTheCoreIsDestroyed \
+              -only-testing:SubtitleTests/PlayerSurfaceThreadingTests/testCreateDestroyLoopLeavesNoMpvCore \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGN_IDENTITY= \
