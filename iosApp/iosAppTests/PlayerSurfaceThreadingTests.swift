@@ -220,7 +220,9 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
             bridge = nil
             host = nil
 
-            XCTAssertEqual(MPVPlayerViewController.playerDeinitCountForTests, deinitBefore + 1)
+            // The controller is still in this turn's autorelease pool, so its
+            // deinit lands on a later main-queue turn. The wakeup is cleared
+            // before `destroy()` returns.
             XCTAssertEqual(MPVPlayerViewController.deinitWithLiveMpvCountForTests, liveDeinitBefore)
             XCTAssertEqual(MPVPlayerViewController.armedWakeupCountForTests, armedBefore)
             XCTAssertGreaterThanOrEqual(MPVPlayerViewController.liveMpvCoreCountForTests, liveBefore)
@@ -233,7 +235,13 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
             func poll() {
                 let destroyed = MPVPlayerViewController.destroyedMpvCoreCountForTests
                 let live = MPVPlayerViewController.liveMpvCoreCountForTests
-                if destroyed >= destroyedBefore + 1 && live == liveBefore {
+                let deinited = MPVPlayerViewController.playerDeinitCountForTests
+                if deinited > deinitBefore + 1 {
+                    XCTFail("player deinit count \(deinited), expected \(deinitBefore + 1)")
+                    done.fulfill()
+                    return
+                }
+                if destroyed >= destroyedBefore + 1 && live == liveBefore && deinited == deinitBefore + 1 {
                     let afterRelease = MPVPlayerViewController.wakeupDeliveryCountForTests
                     MPVPlayerViewController.invokeWakeupForTests(wakeup)
                     XCTAssertEqual(MPVPlayerViewController.wakeupDeliveryCountForTests, afterRelease)
@@ -242,7 +250,10 @@ final class PlayerSurfaceThreadingTests: XCTestCase {
                     return
                 }
                 if Date() >= deadline {
-                    XCTFail("mpv core was not destroyed (live=\(live) destroyed=\(destroyed))")
+                    XCTFail(
+                        "mpv core was not destroyed " +
+                        "(live=\(live) destroyed=\(destroyed) deinit=\(deinited) expectedDeinit=\(deinitBefore + 1))"
+                    )
                     done.fulfill()
                     return
                 }
