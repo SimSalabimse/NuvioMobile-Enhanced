@@ -1,13 +1,13 @@
 name: iOS simulator compile
 
 # Compiles the iOS simulator Kotlin target, including cinterop. No signing and
-# no repository secrets. beta pull requests and pushes are compiled by
-# beta-gates.yml, which calls this workflow, so the job below skips those
-# events and does not compile twice.
+# no repository secrets. beta-gates.yml calls this workflow for beta pull
+# requests and pushes. Those events are not triggers here. A direct run would
+# skip the job below, but the run would still join this concurrency group and
+# cancel the compile beta-gates started.
 on:
   pull_request:
     branches:
-      - beta
       - enhanced
       - cursor/batch12-build207-e33c
       - sync/upstream-0.6.10
@@ -18,7 +18,6 @@ on:
       - cursor/build-217-full-stack
   push:
     branches:
-      - beta
       - enhanced
   workflow_dispatch:
   workflow_call:
