@@ -27,6 +27,61 @@ class BehaviourLogTest {
     }
 
     @Test
+    fun launchOpenReturnsBeforeTheLogIsRead() {
+        var loaded = false
+        val queued = mutableListOf<() -> Unit>()
+        launchBehaviourOpen(enqueue = { queued += it }) {
+            loaded = true
+        }
+        assertFalse(loaded)
+        assertEquals(1, queued.size)
+        queued.single().invoke()
+        assertTrue(loaded)
+    }
+
+    @Test
+    fun anOversizedLogIsTrimmedToWholeLinesAndWrittenBack() {
+        val disk = MemoryBehaviourDisk()
+        val lines = (1..40).joinToString("\n") { "event-$it-pad" } + "\n"
+        disk.previous = lines
+        disk.active = "newest\n"
+        assertTrue((lines + "newest\n").encodeToByteArray().size > 80)
+        val session = BehaviourLogSession(
+            disk,
+            nowMs = { 1L },
+            launchId = "launch-a",
+            maxBytes = 80,
+        )
+        val live = session.text()
+        assertTrue(live.encodeToByteArray().size <= 80)
+        val kept = live.lineSequence().filter { it.isNotBlank() }.toList()
+        assertTrue(kept.contains("newest"))
+        assertFalse(kept.contains("event-1-pad"))
+        kept.forEach { line ->
+            assertTrue(line == "newest" || line.matches(Regex("event-\\d+-pad")))
+        }
+        val stored = (disk.previous + disk.active).lineSequence().filter { it.isNotBlank() }.toList()
+        assertTrue((disk.previous + disk.active).encodeToByteArray().size <= 80)
+        assertEquals(kept, stored)
+    }
+
+    @Test
+    fun aLogInsideTheCapIsKeptAndNotRewritten() {
+        val disk = MemoryBehaviourDisk()
+        disk.previous = "older\n"
+        disk.active = "newer\n"
+        val session = BehaviourLogSession(
+            disk,
+            nowMs = { 1L },
+            launchId = "launch-a",
+            maxBytes = 80,
+        )
+        assertEquals("older\nnewer\n", session.text())
+        assertEquals("older\n", disk.previous)
+        assertEquals("newer\n", disk.active)
+    }
+
+    @Test
     fun oneOversizedLineDoesNotBreakTheCap() {
         val ring = BehaviourRing(maxBytes = 64)
         ring.append("x".repeat(200))
