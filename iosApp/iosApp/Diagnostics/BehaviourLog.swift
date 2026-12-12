@@ -33,9 +33,39 @@ enum BehaviourFiles {
     }
 
     static func read(_ name: String) -> String {
-        queue.sync {
-            (try? String(contentsOf: file(name), encoding: .utf8)) ?? ""
+        queue.sync { boundedText(at: file(name), maxBytes: maxFileBytes) }
+    }
+
+    /// The newest bytes, and never the whole file when it is over [maxBytes].
+    /// A cut that lands mid-line starts at the next line. The tail replaces an oversized file.
+    private static func boundedText(at url: URL, maxBytes: Int) -> String {
+        guard maxBytes > 0, let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        let size = handle.seekToEndOfFile()
+        let truncated = size > UInt64(maxBytes)
+        if truncated {
+            handle.seek(toFileOffset: size - UInt64(maxBytes))
+        } else {
+            handle.seek(toFileOffset: 0)
         }
+        let data = handle.readDataToEndOfFile()
+        try? handle.close()
+        guard size > 0 else { return "" }
+        let text = tailText(data, dropPartialFirstLine: truncated)
+        if truncated {
+            try? (text.data(using: .utf8) ?? Data()).write(to: url, options: .atomic)
+        }
+        return text
+    }
+
+    private static func tailText(_ data: Data, dropPartialFirstLine: Bool) -> String {
+        guard !data.isEmpty else { return "" }
+        var bytes = data
+        if dropPartialFirstLine, let newline = bytes.firstIndex(of: 0x0A) {
+            let next = bytes.index(after: newline)
+            guard next < bytes.endIndex else { return "" }
+            bytes = bytes.subdata(in: next..<bytes.endIndex)
+        }
+        return String(data: bytes, encoding: .utf8) ?? ""
     }
 
     static func writeSnapshot(_ text: String) {
@@ -55,11 +85,7 @@ enum BehaviourFiles {
     }
 
     static func combined() -> String {
-        queue.sync {
-            let previous = (try? String(contentsOf: file("behaviour-a.jsonl"), encoding: .utf8)) ?? ""
-            let active = (try? String(contentsOf: file("behaviour-b.jsonl"), encoding: .utf8)) ?? ""
-            return previous + active
-        }
+        read("behaviour-a.jsonl") + read("behaviour-b.jsonl")
     }
 
     static func clear() {
