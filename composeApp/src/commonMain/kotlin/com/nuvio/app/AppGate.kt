@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -291,8 +292,14 @@ internal fun AppGate(
     }
     var skipProfileSelectionEnterAnimation by remember { mutableStateOf(false) }
     var mainContentStarted by rememberSaveable { mutableStateOf(false) }
+    // Home owns this flag. The overlay must keep collecting it even when its own
+    // Compose lifecycle is still CREATED: a background resume (including inside a
+    // host such as LiveContainer) can reattach the window without viewWillAppear.
+    // collectAsStateWithLifecycle(STARTED) would then hold the initial false, the
+    // shell would hide the tab bar and leave this full-screen gate eating touches,
+    // and Home's own controller would stay resumed so the hero carousel kept moving.
     val externalMainContentReady = if (!renderMainContent && appGateController != null) {
-        val ready by appGateController.mainContentReady.collectAsStateWithLifecycle()
+        val ready by appGateController.mainContentReady.collectAsState()
         ready
     } else {
         false
